@@ -9,6 +9,7 @@ services:
       - DOMAIN=soulike.tech
       - IPV4_SUBDOMAIN=ipv4.ddns
       - IPV6_SUBDOMAIN=ipv6.ddns
+      - DDNS_INTERVAL=60
     network_mode: "host"
 secrets:
   vultr-api-key:
