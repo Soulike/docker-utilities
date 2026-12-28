@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - 'main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number }}'
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Use Node.js 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          check-latest: true
+      - name: Install pnpm
+        run: 'npm install -g pnpm'
+      - name: Install dependencies
+        run: 'pnpm install --frozen-lockfile'
+      - name: Typecheck
+        run: 'pnpm typecheck'
+      - name: Lint
+        run: 'pnpm lint'
+      - name: Run logger tests
+        run: 'pnpm --filter logger test'
+
+  vultr-ddns-test:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/run-pnpm-test.yml
+    with:
+      working-directory: ./apps/vultr-ddns
+    secrets:
+      VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}

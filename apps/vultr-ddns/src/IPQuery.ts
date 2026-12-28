@@ -1,10 +1,21 @@
+import assert from 'node:assert/strict';
+
 import {Address4, Address6} from 'ip-address';
-import * as assert from 'node:assert';
+
+const REQUEST_TIMEOUT_MS = 10_000;
 
 export class IPQuery {
   private static async getIPFromRemote(url: string) {
-    const response = await fetch(url);
-    return (await response.text()).trim();
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const text = (await response.text()).trim();
+    if (!response.ok) {
+      throw new Error(
+        `Failed to query IP from ${url}: HTTP ${response.status} ${response.statusText}${text ? ` - ${text}` : ''}`,
+      );
+    }
+    return text;
   }
 
   static async getIPv4() {

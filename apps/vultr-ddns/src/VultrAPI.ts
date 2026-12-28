@@ -1,6 +1,7 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import {env} from 'node:process';
+
 import {z} from 'zod';
 
 export const VultrDNSRecordSchema = z.object({
@@ -37,7 +38,10 @@ export type VultrDNSRecords = Readonly<{
 export class VultrAPI {
   public static getAPIKey() {
     const API_KEY_FILE = env['VULTR_API_KEY_FILE'];
-    assert.ok(API_KEY_FILE, 'Environment variable VULTR_API_KEY_FILE is not set properly.');
+    assert.ok(
+      API_KEY_FILE,
+      'Environment variable VULTR_API_KEY_FILE is not set properly.',
+    );
     const apiKey = fs.readFileSync(API_KEY_FILE, {encoding: 'utf-8'});
     return apiKey.trim();
   }

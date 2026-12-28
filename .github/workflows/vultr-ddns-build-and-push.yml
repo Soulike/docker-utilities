@@ -7,11 +7,40 @@ on:
     paths:
       - 'apps/vultr-ddns/**'
       - 'packages/**'
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
       - 'pnpm-lock.yaml'
+      - 'tsconfig.json'
+      - 'eslint.config.mjs'
       - 'Dockerfile'
+      - '.github/workflows/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Use Node.js 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          check-latest: true
+      - name: Install pnpm
+        run: 'npm install -g pnpm'
+      - name: Install dependencies
+        run: 'pnpm install --frozen-lockfile'
+      - name: Typecheck
+        run: 'pnpm typecheck'
+      - name: Lint
+        run: 'pnpm lint'
+      - name: Run logger tests
+        run: 'pnpm --filter logger test'
+
   test:
     uses: ./.github/workflows/run-pnpm-test.yml
     with:
@@ -20,7 +49,10 @@ jobs:
       VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
   build:
     uses: ./.github/workflows/docker-build.yml
-    needs: test
+    needs: [checks, test]
+    concurrency:
+      group: 'docker-build-vultr-ddns-${{ github.ref }}'
+      cancel-in-progress: false
     secrets: inherit
     with:
       docker-file-path: ./Dockerfile

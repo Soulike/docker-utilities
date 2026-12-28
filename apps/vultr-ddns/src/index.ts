@@ -1,6 +1,5 @@
-import * as assert from 'node:assert';
+import assert from 'node:assert/strict';
 import process, {env} from 'node:process';
-import {inspect} from 'node:util';
 
 import {Logger} from 'logger';
 
@@ -41,7 +40,8 @@ if (IPV4_SUBDOMAIN) {
       TTL * 1000,
       (error) => {
         Logger.error(
-          `Failed to update DNS A record of ${IPV4_SUBDOMAIN}.${DOMAIN}: ${inspect(error, {depth: 4})}`,
+          `Failed to update DNS A record of ${IPV4_SUBDOMAIN}.${DOMAIN}.`,
+          error,
         );
       },
     ),
@@ -62,7 +62,8 @@ if (IPV6_SUBDOMAIN) {
       TTL * 1000,
       (error) => {
         Logger.error(
-          `Failed to update DNS AAAA record of ${IPV6_SUBDOMAIN}.${DOMAIN}: ${inspect(error, {depth: 4})}`,
+          `Failed to update DNS AAAA record of ${IPV6_SUBDOMAIN}.${DOMAIN}.`,
+          error,
         );
       },
     ),
