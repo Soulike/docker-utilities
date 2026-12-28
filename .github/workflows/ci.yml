@@ -45,8 +45,8 @@ jobs:
     secrets:
       VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
 
-  gate:
-    name: CI / gate
+  ci-gate:
+    name: ci-gate
     runs-on: ubuntu-latest
     needs: [checks, vultr-ddns-test]
     if: ${{ always() }}
@@ -67,7 +67,7 @@ jobs:
           fi
           if [ "$VULTR_DDNS_TEST_RESULT" != "success" ]; then
             if [ "$VULTR_DDNS_TEST_RESULT" = "skipped" ] && [ "$IS_SAME_REPO" != "true" ]; then
-              echo "::error::Job 'vultr-ddns-test' was skipped because fork PRs cannot access secrets.VULTR_API_KEY, and CI / gate requires all checks to succeed."
+              echo "::error::Job 'vultr-ddns-test' was skipped because fork PRs cannot access secrets.VULTR_API_KEY, and ci-gate requires all checks to succeed."
             else
               echo "::error::Job 'vultr-ddns-test' ended with '$VULTR_DDNS_TEST_RESULT' (expected 'success')."
             fi
