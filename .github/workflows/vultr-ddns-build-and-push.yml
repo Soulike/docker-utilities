@@ -42,6 +42,9 @@ jobs:
         run: 'pnpm --filter logger test'
 
   test:
+    concurrency:
+      group: 'vultr-ddns-live-dns-test'
+      cancel-in-progress: false
     uses: ./.github/workflows/run-pnpm-test.yml
     with:
       working-directory: ./apps/vultr-ddns

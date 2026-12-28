@@ -8,13 +8,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: '${{ github.workflow }}-${{ github.event.pull_request.number }}'
-  cancel-in-progress: true
-
 jobs:
   checks:
     runs-on: ubuntu-latest
+    concurrency:
+      group: '${{ github.workflow }}-checks-${{ github.event.pull_request.number }}'
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,6 +35,9 @@ jobs:
 
   vultr-ddns-test:
     if: github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: 'vultr-ddns-live-dns-test'
+      cancel-in-progress: false
     uses: ./.github/workflows/run-pnpm-test.yml
     with:
       working-directory: ./apps/vultr-ddns
