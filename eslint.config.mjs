@@ -1,15 +1,13 @@
 // @ts-check
 
 import eslint from '@eslint/js';
+import {defineConfig} from 'eslint/config';
 import prettier from 'eslint-config-prettier';
 import simpleImportSort from 'eslint-plugin-simple-import-sort';
 import tsEslint from 'typescript-eslint';
 
-export default tsEslint.config({
-  files: [
-    '@packages/**/src/**/*.@(t|j)@(s|sx)',
-    '@apps/**/src/**/*.@(t|j)@(s|sx)',
-  ],
+export default defineConfig({
+  files: ['packages/**/*.ts', 'apps/**/*.ts'],
   extends: [
     eslint.configs.recommended,
     ...tsEslint.configs.recommended,
@@ -17,9 +15,12 @@ export default tsEslint.config({
   ],
   languageOptions: {
     parserOptions: {
-      project: ['./tsconfig.eslint.json', './**/tsconfig.json'],
+      projectService: true,
       tsconfigRootDir: import.meta.dirname,
     },
+  },
+  linterOptions: {
+    reportUnusedDisableDirectives: 'error',
   },
   plugins: {
     'simple-import-sort': simpleImportSort,

@@ -1,8 +1,10 @@
-enum LogLevel {
-  Info = 'INFO',
-  Error = 'ERROR',
-  Warning = 'WARNING',
-}
+const LogLevel = {
+  Info: 'INFO',
+  Error: 'ERROR',
+  Warning: 'WARNING',
+} as const;
+
+type LogLevel = (typeof LogLevel)[keyof typeof LogLevel];
 
 export class Logger {
   public static info(message: string) {
@@ -10,12 +12,16 @@ export class Logger {
     console.info(formattedMessage);
   }
 
-  public static error(message: string) {
+  public static error(message: string, error?: unknown) {
     const formattedMessage = Logger.getFormattedMessage(
       LogLevel.Error,
       message,
     );
-    console.error(formattedMessage);
+    if (error !== undefined) {
+      console.error(formattedMessage, error);
+    } else {
+      console.error(formattedMessage);
+    }
     console.trace();
   }
 
@@ -29,7 +35,7 @@ export class Logger {
 
   private static getFormattedMessage(level: LogLevel, message: string) {
     const date = new Date();
-    const dateString = date.toLocaleString();
+    const dateString = date.toISOString();
 
     return `[${level}][${dateString}] ${message}`;
   }

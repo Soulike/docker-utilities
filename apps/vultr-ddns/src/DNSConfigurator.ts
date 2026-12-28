@@ -1,7 +1,11 @@
-import type {VultrDNSRecord, VultrDNSRecords} from './VultrAPI';
-import * as assert from 'node:assert';
-import {DNSRecord, IPv4DNSRecord, IPv6DNSRecord} from './DNSRecord';
+import assert from 'node:assert/strict';
+
 import {Address4, Address6} from 'ip-address';
+
+import {DNSRecord, IPv4DNSRecord, IPv6DNSRecord} from './DNSRecord.ts';
+import {type VultrDNSRecord, VultrDNSRecordsSchema} from './VultrAPI.ts';
+
+const REQUEST_TIMEOUT_MS = 10_000;
 
 export class DNSConfigurator {
   private readonly apiKey: string;
@@ -57,7 +61,7 @@ export class DNSConfigurator {
 
   private async setDNSRecord(record: DNSRecord) {
     const serverRecord = await this.getDnsRecordFromServer(record.type);
-    if (serverRecord.data === record.data) {
+    if (serverRecord.data === record.data && serverRecord.ttl === record.ttl) {
       return;
     }
 
@@ -67,27 +71,70 @@ export class DNSConfigurator {
     const headers = this.getRequestHeadersWithAPIKey();
     headers.set('Content-Type', 'application/json');
     const body = JSON.stringify(record);
-    await fetch(url, {
+    const response = await fetch(url, {
       method: 'PATCH',
       headers,
       body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => '');
+      throw new Error(
+        `Failed to update DNS record ${record.name}.${this.domain} (${record.type}): HTTP ${response.status} ${response.statusText}${errorBody ? ` - ${errorBody}` : ''}`,
+      );
+    }
+    await response.body?.cancel();
   }
 
-  private async getAllDnsRecordsFromServer(): Promise<VultrDNSRecords> {
-    const url = new URL(
-      `https://api.vultr.com/v2/domains/${this.domain}/records`,
-    );
+  private async getAllDnsRecordsFromServer(): Promise<
+    readonly VultrDNSRecord[]
+  > {
     const headers = this.getRequestHeadersWithAPIKey();
+    const records: VultrDNSRecord[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
 
-    const response = await fetch(url, {method: 'GET', headers});
-    return response.json();
+    while (true) {
+      const url = new URL(
+        `https://api.vultr.com/v2/domains/${this.domain}/records`,
+      );
+      if (cursor !== undefined) {
+        url.searchParams.set('cursor', cursor);
+      }
+
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        throw new Error(
+          `Failed to list DNS records for ${this.domain}: HTTP ${response.status} ${response.statusText}${errorBody ? ` - ${errorBody}` : ''}`,
+        );
+      }
+
+      const page = VultrDNSRecordsSchema.parse(await response.json());
+      records.push(...page.records);
+
+      const nextCursor = page.meta.links.next;
+      if (!nextCursor) {
+        return records;
+      }
+      if (seenCursors.has(nextCursor)) {
+        throw new Error(
+          `Repeated pagination cursor "${nextCursor}" returned by Vultr API.`,
+        );
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
   }
 
   private async getDnsRecordFromServer(
     dnsType: DNSRecord['type'],
   ): Promise<VultrDNSRecord> {
-    const {records} = await this.getAllDnsRecordsFromServer();
+    const records = await this.getAllDnsRecordsFromServer();
     const record = records.find(
       (record) => record.name === this.subdomain && record.type === dnsType,
     );

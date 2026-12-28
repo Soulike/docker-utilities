@@ -10,21 +10,24 @@ on:
       VULTR_API_KEY:
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Use Node.js LTS
-        uses: actions/setup-node@v4
+      - name: Use Node.js 26
+        uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
+          node-version: '26'
           check-latest: true
       - name: Install pnpm
         run: 'npm install -g pnpm'
       - name: Install dependencies
-        run: 'pnpm i'
+        run: 'pnpm install --frozen-lockfile'
       - name: Run tests
         run: 'pnpm test'
         working-directory: ${{ inputs.working-directory }}

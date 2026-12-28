@@ -2,9 +2,15 @@
   "name": "docker-utilities",
   "version": "1.0.0",
   "description": "Utilities built into docker images.",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
   "scripts": {
     "prepare": "test -d node_modules/husky && husky || echo \"husky is not installed\"",
-    "install": "pnpm --filter \"./packages/**\" run -r build",
+    "lint": "eslint . --max-warnings 0",
+    "test": "pnpm -r test",
+    "typecheck": "tsc --noEmit",
     "start:vultr-ddns": "docker compose pull vultr-ddns && docker compose down vultr-ddns && docker compose up -d vultr-ddns",
     "stop:vultr-ddns": "docker compose down vultr-ddns",
     "update": "docker compose pull && docker compose up -d"
@@ -13,23 +19,18 @@
   "author": "Soulike",
   "license": "MIT",
   "devDependencies": {
-    "@commitlint/config-conventional": "^19.2.2",
-    "@eslint/js": "^9.8.0",
-    "@jest/globals": "^29.7.0",
-    "@types/jest": "^29.5.12",
-    "@types/node": "^22.0.0",
-    "commitlint": "^19.3.0",
-    "eslint": "^9.8.0",
-    "eslint-config-prettier": "^9.1.0",
-    "eslint-plugin-simple-import-sort": "^12.1.1",
-    "husky": "^9.1.4",
-    "jest": "^29.7.0",
-    "lint-staged": "^15.2.7",
-    "prettier": "^3.3.3",
-    "ts-jest": "^29.2.4",
-    "ts-node": "^10.9.2",
-    "typescript": "^5.5.4",
-    "typescript-eslint": "^7.18.0"
+    "@commitlint/config-conventional": "^21.3.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "commitlint": "^21.3.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-simple-import-sort": "^14.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0"
   },
   "prettier": {
     "singleQuote": true,
@@ -43,7 +44,7 @@
     ]
   },
   "lint-staged": {
-    "*.m?(j|t)(s|sx|son)": [
+    "*.{js,jsx,mjs,ts,tsx,mts,json}": [
       "eslint --fix",
       "prettier --write --ignore-unknown"
     ]
