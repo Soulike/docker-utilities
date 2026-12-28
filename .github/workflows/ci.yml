@@ -44,3 +44,33 @@ jobs:
       working-directory: ./apps/vultr-ddns
     secrets:
       VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+
+  gate:
+    name: CI / gate
+    runs-on: ubuntu-latest
+    needs: [checks, vultr-ddns-test]
+    if: ${{ always() }}
+    permissions: {}
+    steps:
+      - name: Verify required CI jobs succeeded
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          VULTR_DDNS_TEST_RESULT: ${{ needs.vultr-ddns-test.result }}
+          IS_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          echo "checks: $CHECKS_RESULT"
+          echo "vultr-ddns-test: $VULTR_DDNS_TEST_RESULT (same_repo=$IS_SAME_REPO)"
+          failed=0
+          if [ "$CHECKS_RESULT" != "success" ]; then
+            echo "::error::Job 'checks' ended with '$CHECKS_RESULT' (expected 'success')."
+            failed=1
+          fi
+          if [ "$VULTR_DDNS_TEST_RESULT" != "success" ]; then
+            if [ "$VULTR_DDNS_TEST_RESULT" = "skipped" ] && [ "$IS_SAME_REPO" != "true" ]; then
+              echo "::error::Job 'vultr-ddns-test' was skipped because fork PRs cannot access secrets.VULTR_API_KEY, and CI / gate requires all checks to succeed."
+            else
+              echo "::error::Job 'vultr-ddns-test' ended with '$VULTR_DDNS_TEST_RESULT' (expected 'success')."
+            fi
+            failed=1
+          fi
+          exit "$failed"
