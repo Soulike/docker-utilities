@@ -12,7 +12,7 @@
   "author": "Soulike",
   "license": "MIT",
   "dependencies": {
-    "ip-address": "^9.0.5",
+    "ip-address": "^10.7.8",
     "logger": "workspace:*",
     "zod": "^4.6.7"
   }
