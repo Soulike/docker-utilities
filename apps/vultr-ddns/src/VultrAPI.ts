@@ -1,24 +1,38 @@
-import type {DNSRecord} from './DNSRecord';
-import {env} from 'node:process';
 import assert from 'node:assert';
 import fs from 'node:fs';
+import {env} from 'node:process';
+import {z} from 'zod';
 
-export interface VultrDNSRecords {
-  records: readonly Readonly<VultrDNSRecord>[];
-  meta: Readonly<VultrDNSRecordsMeta>;
-}
+export const VultrDNSRecordSchema = z.object({
+  id: z.string(),
+  data: z.string(),
+  name: z.string(),
+  priority: z.number(),
+  ttl: z.number(),
+  type: z.string(),
+});
 
-export interface VultrDNSRecord extends DNSRecord {
-  id: string;
-}
+export const VultrDNSRecordsMetaSchema = z.object({
+  total: z.number(),
+  links: z.object({
+    next: z.string(),
+    prev: z.string(),
+  }),
+});
 
-export interface VultrDNSRecordsMeta {
-  total: number;
-  links: {
-    next: string;
-    prev: string;
-  };
-}
+export const VultrDNSRecordsSchema = z.object({
+  records: z.array(VultrDNSRecordSchema),
+  meta: VultrDNSRecordsMetaSchema,
+});
+
+export type VultrDNSRecord = Readonly<z.infer<typeof VultrDNSRecordSchema>>;
+export type VultrDNSRecordsMeta = Readonly<
+  z.infer<typeof VultrDNSRecordsMetaSchema>
+>;
+export type VultrDNSRecords = Readonly<{
+  records: readonly VultrDNSRecord[];
+  meta: VultrDNSRecordsMeta;
+}>;
 
 export class VultrAPI {
   public static getAPIKey() {

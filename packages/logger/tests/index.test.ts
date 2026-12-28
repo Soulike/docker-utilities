@@ -1,34 +1,47 @@
-import {Logger} from '../src';
-import {describe, expect} from '@jest/globals';
+import assert from 'node:assert/strict';
+import {describe, it} from 'node:test';
+
+import {Logger} from '../src/index.ts';
 
 describe('Logger', () => {
-  it('should log info level message', () => {
-    const infoSpy = jest.spyOn(console, 'info');
+  it('should log info level message', (t) => {
+    const infoMock = t.mock.method(console, 'info', () => {});
     const message = 'This is a info level message.';
+
     Logger.info(message);
-    expect(infoSpy).toBeCalledWith(expect.stringContaining('INFO'));
-    expect(infoSpy).toBeCalledWith(expect.stringContaining(message));
-    infoSpy.mockRestore();
+
+    assert.equal(infoMock.mock.callCount(), 1);
+    const logged = infoMock.mock.calls[0]?.arguments[0];
+    assert.ok(typeof logged === 'string');
+    assert.ok(logged.includes('INFO'));
+    assert.ok(logged.includes(message));
   });
 
-  it('should log error level message and print trace', () => {
-    const errorSpy = jest.spyOn(console, 'error');
-    const traceSpy = jest.spyOn(console, 'trace');
+  it('should log error level message and print trace', (t) => {
+    const errorMock = t.mock.method(console, 'error', () => {});
+    const traceMock = t.mock.method(console, 'trace', () => {});
     const message = 'This is a error level message.';
+
     Logger.error(message);
-    expect(errorSpy).toBeCalledWith(expect.stringContaining('ERROR'));
-    expect(errorSpy).toBeCalledWith(expect.stringContaining(message));
-    expect(traceSpy).toBeCalledTimes(1);
-    errorSpy.mockRestore();
-    traceSpy.mockRestore();
+
+    assert.equal(errorMock.mock.callCount(), 1);
+    const logged = errorMock.mock.calls[0]?.arguments[0];
+    assert.ok(typeof logged === 'string');
+    assert.ok(logged.includes('ERROR'));
+    assert.ok(logged.includes(message));
+    assert.equal(traceMock.mock.callCount(), 1);
   });
 
-  it('should log warning level message', () => {
-    const warnSpy = jest.spyOn(console, 'warn');
+  it('should log warning level message', (t) => {
+    const warnMock = t.mock.method(console, 'warn', () => {});
     const message = 'This is a warning level message.';
+
     Logger.warning(message);
-    expect(warnSpy).toBeCalledWith(expect.stringContaining('WARNING'));
-    expect(warnSpy).toBeCalledWith(expect.stringContaining(message));
-    warnSpy.mockRestore();
+
+    assert.equal(warnMock.mock.callCount(), 1);
+    const logged = warnMock.mock.calls[0]?.arguments[0];
+    assert.ok(typeof logged === 'string');
+    assert.ok(logged.includes('WARNING'));
+    assert.ok(logged.includes(message));
   });
 });

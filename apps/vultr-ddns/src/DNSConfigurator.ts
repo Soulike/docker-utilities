@@ -1,6 +1,10 @@
-import type {VultrDNSRecord, VultrDNSRecords} from './VultrAPI';
+import {
+  type VultrDNSRecord,
+  type VultrDNSRecords,
+  VultrDNSRecordsSchema,
+} from './VultrAPI.ts';
 import * as assert from 'node:assert';
-import {DNSRecord, IPv4DNSRecord, IPv6DNSRecord} from './DNSRecord';
+import {DNSRecord, IPv4DNSRecord, IPv6DNSRecord} from './DNSRecord.ts';
 import {Address4, Address6} from 'ip-address';
 
 export class DNSConfigurator {
@@ -81,7 +85,7 @@ export class DNSConfigurator {
     const headers = this.getRequestHeadersWithAPIKey();
 
     const response = await fetch(url, {method: 'GET', headers});
-    return response.json();
+    return VultrDNSRecordsSchema.parse(await response.json());
   }
 
   private async getDnsRecordFromServer(

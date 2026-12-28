@@ -1,9 +1,9 @@
 import {env} from 'node:process';
 import * as assert from 'node:assert';
-import {DNSConfigurator} from './DNSConfigurator';
-import {IPQuery} from './IPQuery';
+import {DNSConfigurator} from './DNSConfigurator.ts';
+import {IPQuery} from './IPQuery.ts';
 import {Logger} from 'logger';
-import {VultrAPI} from './VultrAPI';
+import {VultrAPI} from './VultrAPI.ts';
 
 const DOMAIN = env['DOMAIN'];
 const IPV4_SUBDOMAIN = env['IPV4_SUBDOMAIN'];

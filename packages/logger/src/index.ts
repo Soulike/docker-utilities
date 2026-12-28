@@ -1,8 +1,10 @@
-enum LogLevel {
-  Info = 'INFO',
-  Error = 'ERROR',
-  Warning = 'WARNING',
-}
+const LogLevel = {
+  Info: 'INFO',
+  Error: 'ERROR',
+  Warning: 'WARNING',
+} as const;
+
+type LogLevel = (typeof LogLevel)[keyof typeof LogLevel];
 
 export class Logger {
   public static info(message: string) {

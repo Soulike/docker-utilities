@@ -1,28 +1,22 @@
 # syntax=docker/dockerfile:1
 
-# Comments are provided throughout this file to help you get started.
-# If you need more help, visit the Dockerfile reference guide at
-# https://docs.docker.com/go/dockerfile-reference/
+FROM node:26-alpine AS base
 
-FROM node:lts-alpine AS base
-RUN corepack enable \
-    && corepack prepare --activate pnpm@latest
-
-FROM base AS deps
+FROM base AS prod-deps
+RUN npm install -g pnpm
 WORKDIR /docker-utilities
-COPY . .
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/logger/package.json packages/logger/package.json
+COPY apps/vultr-ddns/package.json apps/vultr-ddns/package.json
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store && \
-    pnpm install --prefer-offline --frozen-lockfile
-
-# Build vultr-ddns
-FROM deps AS vultr-ddns-builder
-RUN pnpm --filter "./apps/vultr-ddns" build && \
-    pnpm --filter "./apps/vultr-ddns" deploy --prod /vultr-ddns
-
+    pnpm --filter "./apps/vultr-ddns..." install --prod --prefer-offline --frozen-lockfile
 
 FROM base AS vultr-ddns
-COPY --from=vultr-ddns-builder /vultr-ddns /vultr-ddns
-WORKDIR /vultr-ddns
-CMD pnpm start
+WORKDIR /docker-utilities
+COPY --from=prod-deps /docker-utilities ./
+COPY packages/logger/src ./packages/logger/src
+COPY apps/vultr-ddns/src ./apps/vultr-ddns/src
+WORKDIR /docker-utilities/apps/vultr-ddns
+CMD ["node", "."]
 

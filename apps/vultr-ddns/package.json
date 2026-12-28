@@ -2,17 +2,18 @@
   "name": "vultr-ddns",
   "version": "1.0.0",
   "description": "Vultr DDNS",
-  "main": "dist/index.js",
+  "type": "module",
+  "main": "./src/index.ts",
   "scripts": {
     "start": "node .",
-    "build": "rm -rf dist && tsc",
-    "test": "jest"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "Soulike",
   "license": "MIT",
   "dependencies": {
     "ip-address": "^9.0.5",
-    "logger": "workspace:*"
+    "logger": "workspace:*",
+    "zod": "^4.6.7"
   }
 }
