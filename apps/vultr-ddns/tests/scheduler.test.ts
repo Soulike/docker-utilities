@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 
-import {parseDDNSInterval, startUpdateLoop} from '../src/scheduler.ts';
+import {parseDDNSInterval, UpdateLoop} from '../src/scheduler.ts';
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {
@@ -37,12 +37,12 @@ describe('parseDDNSInterval', () => {
   });
 });
 
-describe('startUpdateLoop', () => {
-  it('runs immediately and waits for settlement before scheduling the next run', async (t) => {
+describe('UpdateLoop', () => {
+  it('runs immediately on start and waits for settlement before scheduling the next run', async (t) => {
     t.mock.timers.enable({apis: ['setTimeout']});
     const pendingRuns: Array<PromiseWithResolvers<void>> = [];
 
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       () => {
         const deferred = Promise.withResolvers<void>();
         pendingRuns.push(deferred);
@@ -54,6 +54,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop.stop());
+    loop.start();
 
     assert.equal(pendingRuns.length, 1);
 
@@ -83,7 +84,7 @@ describe('startUpdateLoop', () => {
     const errors: unknown[] = [];
     let attempts = 0;
 
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -96,6 +97,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop.stop());
+    loop.start();
 
     await flushMicrotasks();
     assert.equal(attempts, 1);
@@ -112,7 +114,7 @@ describe('startUpdateLoop', () => {
     const firstRun = Promise.withResolvers<void>();
     let attempts = 0;
 
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       () => {
         attempts += 1;
         return firstRun.promise;
@@ -121,6 +123,7 @@ describe('startUpdateLoop', () => {
       () => {},
     );
     t.after(() => loop.stop());
+    loop.start();
 
     assert.equal(attempts, 1);
     loop.stop();
@@ -133,11 +136,143 @@ describe('startUpdateLoop', () => {
     assert.equal(attempts, 1);
   });
 
+  it('passes an active AbortSignal to each run and aborts it immediately on stop without invoking onError', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const receivedSignals: AbortSignal[] = [];
+    const errors: unknown[] = [];
+    const abortObserved = Promise.withResolvers<unknown>();
+    t.after(() => abortObserved.resolve(undefined));
+
+    let attempts = 0;
+    const loop = new UpdateLoop(
+      async (signal) => {
+        attempts += 1;
+        receivedSignals.push(signal);
+        assert.equal(signal.aborted, false);
+        if (attempts === 1) {
+          return;
+        }
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              abortObserved.resolve(signal.reason);
+              reject(signal.reason);
+            },
+            {once: true},
+          );
+        });
+      },
+      1000,
+      (error) => {
+        errors.push(error);
+      },
+    );
+    t.after(() => loop.stop());
+    loop.start();
+
+    await flushMicrotasks();
+    assert.equal(attempts, 1);
+    assert.equal(receivedSignals[0]?.aborted, false);
+
+    t.mock.timers.tick(1000);
+    await flushMicrotasks();
+    assert.equal(attempts, 2);
+
+    const activeSignal = receivedSignals[1];
+    assert.ok(activeSignal);
+    assert.equal(activeSignal.aborted, false);
+
+    loop.stop();
+    assert.equal(activeSignal.aborted, true);
+    assert.ok(activeSignal.reason instanceof DOMException);
+    assert.equal(activeSignal.reason.name, 'AbortError');
+
+    const reason = await abortObserved.promise;
+    assert.equal(reason, activeSignal.reason);
+    await flushMicrotasks();
+
+    // Calling stop() or start() again after stop is a safe no-op.
+    loop.stop();
+    loop.start();
+
+    t.mock.timers.tick(10_000);
+    await flushMicrotasks();
+    assert.equal(attempts, 2);
+    assert.deepEqual(errors, []);
+  });
+
+  it('distinguishes shutdown cancellation from operational errors including non-shutdown AbortErrors', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const unexpectedAbort = new DOMException(
+      'inner request aborted',
+      'AbortError',
+    );
+    const cleanupFailure = new Error('cleanup failed during shutdown');
+    const errors: unknown[] = [];
+    const secondRun = Promise.withResolvers<void>();
+    const thirdRun = Promise.withResolvers<void>();
+    t.after(() => {
+      secondRun.resolve();
+      thirdRun.resolve();
+    });
+
+    let attempts = 0;
+    const loop1 = new UpdateLoop(
+      async (signal) => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw unexpectedAbort;
+        }
+        await secondRun.promise;
+        throw Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+          cause: signal.reason,
+        });
+      },
+      1000,
+      (error) => {
+        errors.push(error);
+      },
+    );
+    t.after(() => loop1.stop());
+    loop1.start();
+
+    await flushMicrotasks();
+    assert.deepEqual(errors, [unexpectedAbort]);
+
+    t.mock.timers.tick(1000);
+    await flushMicrotasks();
+    loop1.stop();
+    secondRun.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(errors, [unexpectedAbort]);
+
+    const loop2Errors: unknown[] = [];
+    const loop2 = new UpdateLoop(
+      async () => {
+        await thirdRun.promise;
+        throw cleanupFailure;
+      },
+      1000,
+      (error) => {
+        loop2Errors.push(error);
+      },
+    );
+    t.after(() => loop2.stop());
+    loop2.start();
+
+    loop2.stop();
+    thirdRun.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(loop2Errors, [cleanupFailure]);
+  });
+
   it('rejects out-of-range intervalMs', () => {
     for (const invalidMs of [0, -100, Number.NaN, 2_147_483_648]) {
       assert.throws(
         () =>
-          startUpdateLoop(
+          new UpdateLoop(
             async () => {},
             invalidMs,
             () => {},

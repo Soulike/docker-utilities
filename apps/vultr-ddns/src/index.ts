@@ -1,81 +1,32 @@
-import assert from 'node:assert/strict';
-import process, {env} from 'node:process';
+import process from 'node:process';
 
 import {Logger} from 'logger';
 
-import {DNSConfigurator} from './DNSConfigurator.ts';
-import {IPQuery} from './IPQuery.ts';
-import {
-  parseDDNSInterval,
-  startUpdateLoop,
-  type UpdateLoopHandle,
-} from './scheduler.ts';
-import {VultrAPI} from './VultrAPI.ts';
+import {UpdateLoop} from './scheduler.ts';
+import {DdnsUpdater, loadConfig} from './sync.ts';
 
-const DOMAIN = env['DOMAIN'];
-const IPV4_SUBDOMAIN = env['IPV4_SUBDOMAIN'];
-const IPV6_SUBDOMAIN = env['IPV6_SUBDOMAIN'];
-const TTL = parseDDNSInterval(env['DDNS_INTERVAL']);
+const config = await loadConfig(process.env);
+const updater = new DdnsUpdater(config);
 
-assert.ok(DOMAIN, 'Environment variable DOMAIN is not set properly.');
-assert.ok(
-  IPV4_SUBDOMAIN || IPV6_SUBDOMAIN,
-  'Both environment variable IPV4_SUBDOMAIN and IPV6_SUBDOMAIN are not set properly.',
+Logger.info(
+  `Starting vultr-ddns for ${config.zone} (${config.targets.map((t) => `${t.displayName} ${t.type}`).join(', ')}; interval ${config.syncIntervalSeconds}s, TTL ${config.recordTtlSeconds}s).`,
 );
 
-const API_KEY = VultrAPI.getAPIKey();
-const loops: UpdateLoopHandle[] = [];
-
-if (IPV4_SUBDOMAIN) {
-  const dnsConfigurator = new DNSConfigurator(API_KEY, DOMAIN, IPV4_SUBDOMAIN);
-  loops.push(
-    startUpdateLoop(
-      async () => {
-        const address = await IPQuery.getIPv4();
-        await dnsConfigurator.setIPv4(address, TTL);
-        Logger.info(
-          `DNS A record of ${IPV4_SUBDOMAIN}.${DOMAIN} is updated to ${address}.`,
-        );
-      },
-      TTL * 1000,
-      (error) => {
-        Logger.error(
-          `Failed to update DNS A record of ${IPV4_SUBDOMAIN}.${DOMAIN}.`,
-          error,
-        );
-      },
-    ),
-  );
-}
-
-if (IPV6_SUBDOMAIN) {
-  const dnsConfigurator = new DNSConfigurator(API_KEY, DOMAIN, IPV6_SUBDOMAIN);
-  loops.push(
-    startUpdateLoop(
-      async () => {
-        const address = await IPQuery.getIPv6();
-        await dnsConfigurator.setIPv6(address, TTL);
-        Logger.info(
-          `DNS AAAA record of ${IPV6_SUBDOMAIN}.${DOMAIN} is updated to ${address}.`,
-        );
-      },
-      TTL * 1000,
-      (error) => {
-        Logger.error(
-          `Failed to update DNS AAAA record of ${IPV6_SUBDOMAIN}.${DOMAIN}.`,
-          error,
-        );
-      },
-    ),
-  );
-}
+const loop = new UpdateLoop(
+  async (signal) => {
+    await updater.syncOnce(signal);
+  },
+  config.syncIntervalSeconds * 1000,
+  (error) => {
+    Logger.error('Unexpected error during DDNS sync.', error);
+  },
+);
+loop.start();
 
 const shutdown = () => {
   process.off('SIGINT', shutdown);
   process.off('SIGTERM', shutdown);
-  for (const loop of loops) {
-    loop.stop();
-  }
+  loop.stop();
 };
 
 process.on('SIGINT', shutdown);
