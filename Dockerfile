@@ -19,7 +19,5 @@ COPY packages/logger/src ./packages/logger/src
 COPY apps/vultr-ddns/src ./apps/vultr-ddns/src
 WORKDIR /docker-utilities/apps/vultr-ddns
 USER node
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["node", "src/healthcheck.ts"]
 CMD ["node", "."]
 

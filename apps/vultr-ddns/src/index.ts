@@ -2,20 +2,25 @@ import process from 'node:process';
 
 import {Logger} from 'logger';
 
-import {loadConfig} from './config.ts';
 import {startUpdateLoop} from './scheduler.ts';
-import {createDdnsSyncRunner} from './syncRunner.ts';
+import {loadConfig, syncOnce} from './sync.ts';
 
 const config = await loadConfig(process.env);
-const runner = createDdnsSyncRunner(config);
+let startupPending = true;
 
 Logger.info(
-  `Starting vultr-ddns for zone ${config.zone} (${config.targets.map((target) => `${target.displayName} ${target.type}`).join(', ')}; interval ${config.syncIntervalSeconds}s, TTL ${config.recordTtlSeconds}s).`,
+  `Starting vultr-ddns for ${config.zone} (${config.targets.map((t) => `${t.displayName} ${t.type}`).join(', ')}; interval ${config.syncIntervalSeconds}s, TTL ${config.recordTtlSeconds}s).`,
 );
 
 const loop = startUpdateLoop(
   async (signal) => {
-    await runner.syncOnce({signal});
+    const results = await syncOnce(config, {
+      skipDnsCheck: startupPending,
+      signal,
+    });
+    if (results.every((r) => r.status !== 'failed')) {
+      startupPending = false;
+    }
   },
   config.syncIntervalSeconds * 1000,
   (error) => {

@@ -3,8 +3,6 @@ services:
     restart: always
     image: 'soulike/vultr-ddns:latest'
     read_only: true
-    tmpfs:
-      - /tmp
     secrets:
       - vultr-api-key
     environment:
