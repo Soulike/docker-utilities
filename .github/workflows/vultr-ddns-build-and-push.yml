@@ -42,15 +42,10 @@ jobs:
         run: 'pnpm --filter logger test'
 
   test:
-    concurrency:
-      group: 'vultr-ddns-live-dns-test'
-      cancel-in-progress: false
-      queue: max
     uses: ./.github/workflows/run-pnpm-test.yml
     with:
       working-directory: ./apps/vultr-ddns
-    secrets:
-      VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+
   build:
     uses: ./.github/workflows/docker-build.yml
     needs: [checks, test]
