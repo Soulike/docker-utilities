@@ -27,7 +27,7 @@ describe('Logger', () => {
     assert.ok(!Number.isNaN(Date.parse(timestamp)));
   });
 
-  it('should log error level message and print trace', (t) => {
+  it('should log error level message without printing trace', (t) => {
     const errorMock = t.mock.method(console, 'error', () => {});
     const traceMock = t.mock.method(console, 'trace', () => {});
     const message = 'This is a error level message.';
@@ -35,15 +35,19 @@ describe('Logger', () => {
     Logger.error(message);
 
     assert.equal(errorMock.mock.callCount(), 1);
-    assert.equal(errorMock.mock.calls[0]?.arguments.length, 1);
-    const logged = errorMock.mock.calls[0]?.arguments[0];
+    const call = errorMock.mock.calls[0];
+    assert.ok(call !== undefined);
+    assert.equal(call.arguments.length, 1);
+    const [logged] = call.arguments;
     assert.ok(typeof logged === 'string');
-    assert.ok(logged.includes('[ERROR]'));
-    assert.ok(logged.includes(message));
-    assert.equal(traceMock.mock.callCount(), 1);
+    const timestamp = extractTimestamp(logged);
+    assert.ok(timestamp.endsWith('Z'));
+    assert.ok(!Number.isNaN(Date.parse(timestamp)));
+    assert.equal(logged, `[ERROR][${timestamp}] ${message}`);
+    assert.equal(traceMock.mock.callCount(), 0);
   });
 
-  it('should log error level message with error object and print trace', (t) => {
+  it('should log error level message with error object without printing trace', (t) => {
     const errorMock = t.mock.method(console, 'error', () => {});
     const traceMock = t.mock.method(console, 'trace', () => {});
     const message = 'Failed to reach upstream.';
@@ -52,13 +56,17 @@ describe('Logger', () => {
     Logger.error(message, cause);
 
     assert.equal(errorMock.mock.callCount(), 1);
-    const args = errorMock.mock.calls[0]?.arguments;
-    assert.equal(args?.length, 2);
-    assert.ok(typeof args?.[0] === 'string');
-    assert.ok(args[0].includes('[ERROR]'));
-    assert.ok(args[0].includes(message));
-    assert.equal(args[1], cause);
-    assert.equal(traceMock.mock.callCount(), 1);
+    const call = errorMock.mock.calls[0];
+    assert.ok(call !== undefined);
+    assert.equal(call.arguments.length, 2);
+    const [logged, loggedError] = call.arguments;
+    assert.ok(typeof logged === 'string');
+    const timestamp = extractTimestamp(logged);
+    assert.ok(timestamp.endsWith('Z'));
+    assert.ok(!Number.isNaN(Date.parse(timestamp)));
+    assert.equal(logged, `[ERROR][${timestamp}] ${message}`);
+    assert.equal(loggedError, cause);
+    assert.equal(traceMock.mock.callCount(), 0);
   });
 
   it('should log warning level message', (t) => {

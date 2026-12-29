@@ -22,7 +22,6 @@ export class Logger {
     } else {
       console.error(formattedMessage);
     }
-    console.trace();
   }
 
   public static warning(message: string) {
