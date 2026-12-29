@@ -6,9 +6,6 @@ on:
       working-directory:
         required: true
         type: string
-    secrets:
-      VULTR_API_KEY:
-        required: false
 
 permissions:
   contents: read
@@ -31,5 +28,3 @@ jobs:
       - name: Run tests
         run: 'pnpm test'
         working-directory: ${{ inputs.working-directory }}
-        env:
-          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
