@@ -30,8 +30,21 @@ export function parseDDNSInterval(rawInterval: string | undefined): number {
   return seconds;
 }
 
+function isShutdownCancellation(error: unknown, signal: AbortSignal): boolean {
+  if (!signal.aborted) {
+    return false;
+  }
+  if (error === signal.reason) {
+    return true;
+  }
+  if (error instanceof Error) {
+    return error.cause === signal.reason || error.name === 'AbortError';
+  }
+  return false;
+}
+
 export function startUpdateLoop(
-  task: () => Promise<void>,
+  task: (signal: AbortSignal) => Promise<void>,
   intervalMs: number,
   onError: (error: unknown) => void,
 ): UpdateLoopHandle {
@@ -45,6 +58,7 @@ export function startUpdateLoop(
     );
   }
 
+  const shutdownController = new AbortController();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -59,10 +73,15 @@ export function startUpdateLoop(
   };
 
   const runOnce = async () => {
+    if (stopped) {
+      return;
+    }
     try {
-      await task();
+      await task(shutdownController.signal);
     } catch (error: unknown) {
-      onError(error);
+      if (!isShutdownCancellation(error, shutdownController.signal)) {
+        onError(error);
+      }
     } finally {
       scheduleNext();
     }
@@ -72,11 +91,17 @@ export function startUpdateLoop(
 
   return {
     stop() {
+      if (stopped) {
+        return;
+      }
       stopped = true;
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
+      shutdownController.abort(
+        new DOMException('Update loop stopped.', 'AbortError'),
+      );
     },
   };
 }

@@ -133,6 +133,137 @@ describe('startUpdateLoop', () => {
     assert.equal(attempts, 1);
   });
 
+  it('passes an active AbortSignal to each run and aborts it immediately on stop without invoking onError', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const receivedSignals: AbortSignal[] = [];
+    const errors: unknown[] = [];
+    const abortObserved = Promise.withResolvers<unknown>();
+    t.after(() => abortObserved.resolve(undefined));
+
+    let attempts = 0;
+    const loop = startUpdateLoop(
+      async (signal) => {
+        attempts += 1;
+        receivedSignals.push(signal);
+        assert.equal(signal.aborted, false);
+        if (attempts === 1) {
+          return;
+        }
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              abortObserved.resolve(signal.reason);
+              reject(signal.reason);
+            },
+            {once: true},
+          );
+        });
+      },
+      1000,
+      (error) => {
+        errors.push(error);
+      },
+    );
+    t.after(() => loop.stop());
+
+    await flushMicrotasks();
+    assert.equal(attempts, 1);
+    assert.equal(receivedSignals[0]?.aborted, false);
+
+    t.mock.timers.tick(1000);
+    await flushMicrotasks();
+    assert.equal(attempts, 2);
+
+    const activeSignal = receivedSignals[1];
+    assert.ok(activeSignal);
+    assert.equal(activeSignal.aborted, false);
+
+    loop.stop();
+    assert.equal(activeSignal.aborted, true);
+    assert.ok(activeSignal.reason instanceof DOMException);
+    assert.equal(activeSignal.reason.name, 'AbortError');
+
+    const reason = await abortObserved.promise;
+    assert.equal(reason, activeSignal.reason);
+    await flushMicrotasks();
+
+    // Calling stop() again is idempotent.
+    loop.stop();
+
+    t.mock.timers.tick(10_000);
+    await flushMicrotasks();
+    assert.equal(attempts, 2);
+    assert.deepEqual(errors, []);
+  });
+
+  it('distinguishes shutdown cancellation from operational errors including non-shutdown AbortErrors', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const unexpectedAbort = new DOMException(
+      'inner request aborted',
+      'AbortError',
+    );
+    const cleanupFailure = new Error('cleanup failed during shutdown');
+    const errors: unknown[] = [];
+    const secondRun = Promise.withResolvers<void>();
+    const thirdRun = Promise.withResolvers<void>();
+    t.after(() => {
+      secondRun.resolve();
+      thirdRun.resolve();
+    });
+
+    let attempts = 0;
+    const loop1 = startUpdateLoop(
+      async (signal) => {
+        attempts += 1;
+        if (attempts === 1) {
+          // Loop is still running, so an AbortError from inside the task is an operational error.
+          throw unexpectedAbort;
+        }
+        await secondRun.promise;
+        // Simulate a Node fs/timers AbortError wrapping signal.reason as cause.
+        throw Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+          cause: signal.reason,
+        });
+      },
+      1000,
+      (error) => {
+        errors.push(error);
+      },
+    );
+    t.after(() => loop1.stop());
+
+    await flushMicrotasks();
+    assert.deepEqual(errors, [unexpectedAbort]);
+
+    t.mock.timers.tick(1000);
+    await flushMicrotasks();
+    loop1.stop();
+    secondRun.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(errors, [unexpectedAbort]);
+
+    // A non-abort operational failure occurring after stop() is still reported to onError.
+    const loop2Errors: unknown[] = [];
+    const loop2 = startUpdateLoop(
+      async () => {
+        await thirdRun.promise;
+        throw cleanupFailure;
+      },
+      1000,
+      (error) => {
+        loop2Errors.push(error);
+      },
+    );
+    t.after(() => loop2.stop());
+
+    loop2.stop();
+    thirdRun.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(loop2Errors, [cleanupFailure]);
+  });
+
   it('rejects out-of-range intervalMs', () => {
     for (const invalidMs of [0, -100, Number.NaN, 2_147_483_648]) {
       assert.throws(

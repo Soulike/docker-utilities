@@ -18,12 +18,19 @@ export interface TargetRecord {
   readonly displayName: string;
 }
 
-export interface DdnsConfig {
+export interface DdnsTargetConfig {
   readonly zone: string;
-  readonly apiKey: string;
   readonly syncIntervalSeconds: number;
-  readonly recordTtlSeconds: number;
   readonly targets: readonly TargetRecord[];
+}
+
+export interface DdnsConfig extends DdnsTargetConfig {
+  readonly apiKey: string;
+  readonly recordTtlSeconds: number;
+}
+
+export function getTargetRecordKey(target: TargetRecord): string {
+  return `${target.type}:${target.displayName}`;
 }
 
 function parseZone(rawZone: string | undefined): string {
@@ -125,12 +132,11 @@ async function readApiKey(rawFilePath: string | undefined): Promise<string> {
   return apiKey;
 }
 
-export async function loadConfig(
+export function parseTargetConfig(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<DdnsConfig> {
+): DdnsTargetConfig {
   const zone = parseZone(env['DOMAIN']);
   const syncIntervalSeconds = parseDDNSInterval(env['DDNS_INTERVAL']);
-  const recordTtlSeconds = parseRecordTtl(env['DNS_TTL'], syncIntervalSeconds);
 
   const targets: TargetRecord[] = [];
   const ipv4Target = parseTargetRecord(
@@ -159,13 +165,26 @@ export async function loadConfig(
     );
   }
 
+  return {
+    zone,
+    syncIntervalSeconds,
+    targets,
+  };
+}
+
+export async function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<DdnsConfig> {
+  const targetConfig = parseTargetConfig(env);
+  const recordTtlSeconds = parseRecordTtl(
+    env['DNS_TTL'],
+    targetConfig.syncIntervalSeconds,
+  );
   const apiKey = await readApiKey(env['VULTR_API_KEY_FILE']);
 
   return {
-    zone,
+    ...targetConfig,
     apiKey,
-    syncIntervalSeconds,
     recordTtlSeconds,
-    targets,
   };
 }

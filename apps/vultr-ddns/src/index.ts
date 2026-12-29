@@ -14,8 +14,8 @@ Logger.info(
 );
 
 const loop = startUpdateLoop(
-  async () => {
-    await runner.syncOnce();
+  async (signal) => {
+    await runner.syncOnce({signal});
   },
   config.syncIntervalSeconds * 1000,
   (error) => {

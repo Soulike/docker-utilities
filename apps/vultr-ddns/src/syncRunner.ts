@@ -2,7 +2,15 @@ import {resolve4, resolve6} from 'node:dns/promises';
 
 import {Logger} from 'logger';
 
-import type {DdnsConfig, TargetRecord} from './config.ts';
+import {
+  type DdnsConfig,
+  getTargetRecordKey,
+  type TargetRecord,
+} from './config.ts';
+import {
+  createHeartbeatWriter,
+  DEFAULT_HEARTBEAT_FILE_PATH,
+} from './heartbeat.ts';
 import {DEFAULT_REQUEST_TIMEOUT_MS} from './http.ts';
 import {canonicalizeIpAddress} from './ipAddress.ts';
 import {fetchObservedIp, type ObservedIpResult} from './observedIp.ts';
@@ -28,6 +36,8 @@ export interface DdnsSyncRunnerDependencies {
   readonly dnsResolver?: DnsResolver;
   readonly logger?: SyncLogger;
   readonly requestTimeoutMs?: number;
+  readonly heartbeatFilePath?: string;
+  readonly now?: () => number;
 }
 
 export type TargetSyncOutcome =
@@ -73,10 +83,6 @@ type ZoneListingState =
   | {readonly status: 'skipped'}
   | {readonly status: 'loaded'; readonly records: readonly VultrDnsRecord[]}
   | {readonly status: 'failed'; readonly error: unknown};
-
-function getTargetKey(target: TargetRecord): string {
-  return `${target.type}:${target.wireName}`;
-}
 
 function lookupDnsRecords(
   resolver: DnsResolver,
@@ -143,6 +149,12 @@ export function createDdnsSyncRunner(
   const logger = dependencies.logger ?? Logger;
   const requestTimeoutMs =
     dependencies.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const heartbeatFilePath =
+    dependencies.heartbeatFilePath ?? DEFAULT_HEARTBEAT_FILE_PATH;
+  const heartbeatWriter = createHeartbeatWriter({
+    filePath: heartbeatFilePath,
+    ...(dependencies.now !== undefined ? {now: dependencies.now} : {}),
+  });
   const vultrClient = createVultrDnsClient({
     apiKey: config.apiKey,
     fetch: fetchFn,
@@ -218,7 +230,7 @@ export function createDdnsSyncRunner(
       return {status: 'failed', target, error};
     }
 
-    if (!startupReconciledTargets.has(getTargetKey(target))) {
+    if (!startupReconciledTargets.has(getTargetRecordKey(target))) {
       return {
         status: 'needs-vultr',
         target,
@@ -386,7 +398,7 @@ export function createDdnsSyncRunner(
                   zoneListing.records,
                   signal,
                 );
-                startupReconciledTargets.add(getTargetKey(step.target));
+                startupReconciledTargets.add(getTargetRecordKey(step.target));
               } catch (error: unknown) {
                 if (signal?.aborted) {
                   throw signal.reason ?? error;
@@ -406,6 +418,16 @@ export function createDdnsSyncRunner(
           break;
       }
       logOutcome(outcome);
+      if (outcome.status !== 'failed') {
+        try {
+          await heartbeatWriter.recordTargetSuccess(outcome.target);
+        } catch (error: unknown) {
+          logger.error(
+            `Failed to update heartbeat file "${heartbeatFilePath}".`,
+            error,
+          );
+        }
+      }
       outcomes.push(outcome);
     }
 

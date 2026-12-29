@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {describe, it} from 'node:test';
 
 import {type DdnsConfig, loadConfig} from '../src/config.ts';
+import {evaluateHeartbeat} from '../src/heartbeat.ts';
+import {startUpdateLoop} from '../src/scheduler.ts';
 import {
   createDdnsSyncRunner,
   type DnsResolver,
@@ -111,15 +113,16 @@ async function loadTestConfig(
   t: {after(fn: () => Promise<void> | void): void},
   overrides: NodeJS.ProcessEnv = {},
   apiKeyContents = 'test-vultr-secret-key\n',
-): Promise<DdnsConfig> {
+): Promise<{readonly config: DdnsConfig; readonly heartbeatFilePath: string}> {
   const dir = await mkdtemp(join(tmpdir(), 'vultr-ddns-sync-'));
   t.after(async () => {
     await rm(dir, {recursive: true, force: true});
   });
   const apiKeyFile = join(dir, 'vultr-api-key');
   await writeFile(apiKeyFile, apiKeyContents, 'utf-8');
+  const heartbeatFilePath = join(dir, 'heartbeat.json');
 
-  return loadConfig({
+  const config = await loadConfig({
     DOMAIN: 'example.com',
     IPV4_SUBDOMAIN: 'home',
     VULTR_API_KEY_FILE: apiKeyFile,
@@ -127,6 +130,7 @@ async function loadTestConfig(
     DNS_TTL: '300',
     ...overrides,
   });
+  return {config, heartbeatFilePath};
 }
 
 function createFakeFetch(
@@ -191,7 +195,7 @@ function vultrPageResponse(
 
 describe('createDdnsSyncRunner', () => {
   it('auto-creates a missing A target record via POST with clean payload and logs creation', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -217,7 +221,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -255,7 +263,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('stays silent and avoids PATCH when existing record IP and TTL already match', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -279,7 +287,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -305,7 +317,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('updates a drifted IP address via PATCH with clean {name, data, ttl} payload and logs update', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -336,7 +348,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -372,7 +388,9 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('updates via PATCH when IP matches but configured DNS_TTL changed', async (t) => {
-    const config = await loadTestConfig(t, {DNS_TTL: '180'});
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
+      DNS_TTL: '180',
+    });
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -403,7 +421,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -430,7 +452,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('maps @ apex targets to empty wire name across list/create/update, shares one zone listing, and logs bare zone name', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: '@',
       IPV6_SUBDOMAIN: '@',
     });
@@ -486,7 +508,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -538,7 +564,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('treats differently compressed or cased IPv6 representations as unchanged without PATCH', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: '',
       IPV6_SUBDOMAIN: 'ipv6',
     });
@@ -568,7 +594,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -639,7 +669,7 @@ describe('createDdnsSyncRunner', () => {
     ];
 
     for (const testCase of cases) {
-      const config = await loadTestConfig(t, testCase.env);
+      const {config, heartbeatFilePath} = await loadTestConfig(t, testCase.env);
       const {logger, logs} = createRecordingLogger();
       const {fetch, requests} = createFakeFetch((request) => {
         if (testCase.ipUrls.includes(request.url) && request.method === 'GET') {
@@ -650,7 +680,11 @@ describe('createDdnsSyncRunner', () => {
         );
       });
 
-      const runner = createDdnsSyncRunner(config, {fetch, logger});
+      const runner = createDdnsSyncRunner(config, {
+        fetch,
+        logger,
+        heartbeatFilePath,
+      });
       const outcomes = await runner.syncOnce();
 
       assert.equal(outcomes.length, 1, testCase.label);
@@ -666,7 +700,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('updates IPv6 record via PATCH when canonical IPv6 address genuinely differs', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: '',
       IPV6_SUBDOMAIN: 'ipv6',
     });
@@ -703,7 +737,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.equal(outcomes[0]?.status, 'updated');
@@ -718,7 +756,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('paginates zone records with per_page=500 and meta.links.next cursors', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -770,7 +808,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -797,7 +839,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('fails explicitly when Vultr pagination repeats a cursor without looping or mutating', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -827,7 +869,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.equal(outcomes.length, 1);
@@ -846,7 +892,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('fails explicitly without mutating when Vultr returns duplicate matching records', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -877,7 +923,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.equal(outcomes.length, 1);
@@ -903,7 +953,7 @@ describe('createDdnsSyncRunner', () => {
     const rawRecordId = 'rec/42?override=true#hash';
     const expectedEncodedRecordId = 'rec%2F42%3Foverride%3Dtrue%23hash';
 
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       DOMAIN: rawZone,
       IPV4_SUBDOMAIN: 'home',
       IPV6_SUBDOMAIN: 'v6',
@@ -953,7 +1003,11 @@ describe('createDdnsSyncRunner', () => {
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     const outcomes = await runner.syncOnce();
 
     assert.equal(outcomes[0]?.status, 'updated');
@@ -1002,7 +1056,7 @@ describe('createDdnsSyncRunner', () => {
 
   it('consumes or cancels response bodies across GET, POST, and PATCH operations', async (t) => {
     const trackers: Array<{readonly label: string; settled: boolean}> = [];
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: 'home',
       IPV6_SUBDOMAIN: 'v6',
     });
@@ -1056,6 +1110,7 @@ describe('createDdnsSyncRunner', () => {
     const outcomes = await createDdnsSyncRunner(config, {
       fetch,
       logger,
+      heartbeatFilePath,
     }).syncOnce();
 
     assert.equal(outcomes[0]?.status, 'created');
@@ -1072,7 +1127,11 @@ describe('createDdnsSyncRunner', () => {
   it('consumes error response bodies on HTTP failures and never leaks the API key', async (t) => {
     const trackers: Array<{readonly label: string; settled: boolean}> = [];
     const secretKey = 'super-secret-vultr-token-12345';
-    const config = await loadTestConfig(t, {}, `${secretKey}\n`);
+    const {config, heartbeatFilePath} = await loadTestConfig(
+      t,
+      {},
+      `${secretKey}\n`,
+    );
     const {logger, logs} = createRecordingLogger();
     const {fetch} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org') {
@@ -1095,6 +1154,7 @@ describe('createDdnsSyncRunner', () => {
     const outcomes = await createDdnsSyncRunner(config, {
       fetch,
       logger,
+      heartbeatFilePath,
     }).syncOnce();
 
     const outcome = outcomes[0];
@@ -1111,7 +1171,7 @@ describe('createDdnsSyncRunner', () => {
 
   it('rejects malformed Vultr JSON responses via schema validation and settles the response body', async (t) => {
     const trackers: Array<{readonly label: string; settled: boolean}> = [];
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger} = createRecordingLogger();
     const {fetch} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org') {
@@ -1133,6 +1193,7 @@ describe('createDdnsSyncRunner', () => {
     const outcomes = await createDdnsSyncRunner(config, {
       fetch,
       logger,
+      heartbeatFilePath,
     }).syncOnce();
 
     assert.equal(outcomes[0]?.status, 'failed');
@@ -1142,7 +1203,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('enforces redirect: error and surfaces redirect rejection as a target failure', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org') {
@@ -1155,6 +1216,7 @@ describe('createDdnsSyncRunner', () => {
     const outcomes = await createDdnsSyncRunner(config, {
       fetch,
       logger,
+      heartbeatFilePath,
     }).syncOnce();
 
     const outcome = outcomes[0];
@@ -1165,7 +1227,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('aborts immediately without making HTTP requests when caller signal is already aborted', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch(() => {
       throw new Error('fetch must not be invoked when already aborted');
@@ -1174,7 +1236,11 @@ describe('createDdnsSyncRunner', () => {
     const stopReason = new Error('daemon shutting down');
     controller.abort(stopReason);
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     await assert.rejects(
       () => runner.syncOnce({signal: controller.signal}),
       (error: unknown) => error === stopReason,
@@ -1184,7 +1250,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('propagates mid-flight caller AbortSignal cancellation to fetch and stops subsequent work', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: 'ipv4',
       IPV6_SUBDOMAIN: 'ipv6',
     });
@@ -1208,7 +1274,11 @@ describe('createDdnsSyncRunner', () => {
       });
     });
 
-    const runner = createDdnsSyncRunner(config, {fetch, logger});
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath,
+    });
     await assert.rejects(
       () => runner.syncOnce({signal: controller.signal}),
       (error: unknown) => error === stopReason,
@@ -1219,7 +1289,7 @@ describe('createDdnsSyncRunner', () => {
 
   it('falls back across built-in IPv4 providers on network error and non-2xx responses', async (t) => {
     const trackers: Array<{readonly label: string; settled: boolean}> = [];
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org' && request.method === 'GET') {
@@ -1272,6 +1342,7 @@ describe('createDdnsSyncRunner', () => {
     const outcomes = await createDdnsSyncRunner(config, {
       fetch,
       logger,
+      heartbeatFilePath,
     }).syncOnce();
 
     assert.deepEqual(outcomes, [
@@ -1304,7 +1375,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('falls back across built-in IPv6 providers on invalid address body and per-request timeout', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: '',
       IPV6_SUBDOMAIN: 'home',
     });
@@ -1358,6 +1429,7 @@ describe('createDdnsSyncRunner', () => {
       fetch,
       logger,
       requestTimeoutMs: 25,
+      heartbeatFilePath,
     }).syncOnce({signal: callerController.signal});
 
     assert.deepEqual(outcomes, [
@@ -1383,7 +1455,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('fails clearly with all provider diagnostics only when every Observed IP provider fails', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const {fetch, requests} = createFakeFetch((request) => {
       if (request.url === 'https://api.ipify.org') {
@@ -1403,6 +1475,7 @@ describe('createDdnsSyncRunner', () => {
     const outcomes = await createDdnsSyncRunner(config, {
       fetch,
       logger,
+      heartbeatFilePath,
     }).syncOnce();
 
     assert.equal(outcomes.length, 1);
@@ -1422,7 +1495,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('bypasses DNS on startup reconciliation and skips Vultr on steady-state ticks when DNS matches canonically', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: '@',
       IPV6_SUBDOMAIN: '@',
       DNS_TTL: '180',
@@ -1483,6 +1556,7 @@ describe('createDdnsSyncRunner', () => {
       fetch,
       dnsResolver,
       logger,
+      heartbeatFilePath,
     });
 
     const startupOutcomes = await runner.syncOnce();
@@ -1591,7 +1665,7 @@ describe('createDdnsSyncRunner', () => {
     ];
 
     for (const testCase of cases) {
-      const config = await loadTestConfig(t);
+      const {config, heartbeatFilePath} = await loadTestConfig(t);
       const {logger, logs} = createRecordingLogger();
       const {dnsResolver, queries} = createFakeDnsResolver({
         resolve4: testCase.resolve4,
@@ -1634,6 +1708,7 @@ describe('createDdnsSyncRunner', () => {
         fetch,
         dnsResolver,
         logger,
+        heartbeatFilePath,
       });
 
       const startupOutcomes = await runner.syncOnce();
@@ -1697,7 +1772,7 @@ describe('createDdnsSyncRunner', () => {
     ];
 
     for (const scenario of scenarios) {
-      const config = await loadTestConfig(t, {
+      const {config, heartbeatFilePath} = await loadTestConfig(t, {
         IPV4_SUBDOMAIN: scenario.subdomain,
         IPV6_SUBDOMAIN: scenario.subdomain,
       });
@@ -1772,6 +1847,7 @@ describe('createDdnsSyncRunner', () => {
         fetch,
         dnsResolver,
         logger,
+        heartbeatFilePath,
       });
 
       const startupOutcomes = await runner.syncOnce();
@@ -1843,7 +1919,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('keeps DNS-matched family unchanged when the other family fails Vultr zone listing', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: 'home',
       IPV6_SUBDOMAIN: 'home',
     });
@@ -1890,6 +1966,7 @@ describe('createDdnsSyncRunner', () => {
       fetch,
       dnsResolver,
       logger,
+      heartbeatFilePath,
     });
     await runner.syncOnce();
 
@@ -1913,7 +1990,7 @@ describe('createDdnsSyncRunner', () => {
     ];
 
     for (const direction of directions) {
-      const config = await loadTestConfig(t, {
+      const {config, heartbeatFilePath} = await loadTestConfig(t, {
         IPV4_SUBDOMAIN: 'home',
         IPV6_SUBDOMAIN: 'home',
       });
@@ -1979,6 +2056,7 @@ describe('createDdnsSyncRunner', () => {
         fetch,
         dnsResolver,
         logger,
+        heartbeatFilePath,
       });
       await runner.syncOnce();
 
@@ -2015,7 +2093,7 @@ describe('createDdnsSyncRunner', () => {
     ];
 
     for (const direction of directions) {
-      const config = await loadTestConfig(t, {
+      const {config, heartbeatFilePath} = await loadTestConfig(t, {
         IPV4_SUBDOMAIN: 'home',
         IPV6_SUBDOMAIN: 'home',
       });
@@ -2073,6 +2151,7 @@ describe('createDdnsSyncRunner', () => {
       const outcomes = await createDdnsSyncRunner(config, {
         fetch,
         logger,
+        heartbeatFilePath,
       }).syncOnce();
 
       assert.equal(
@@ -2095,7 +2174,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('retries direct Vultr startup reconciliation for a family that failed on startup while already-reconciled families use DNS gating', async (t) => {
-    const config = await loadTestConfig(t, {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
       IPV4_SUBDOMAIN: 'home',
       IPV6_SUBDOMAIN: 'home',
       DNS_TTL: '180',
@@ -2164,6 +2243,7 @@ describe('createDdnsSyncRunner', () => {
       fetch,
       dnsResolver,
       logger,
+      heartbeatFilePath,
     });
 
     const tick1 = await runner.syncOnce();
@@ -2191,7 +2271,7 @@ describe('createDdnsSyncRunner', () => {
   });
 
   it('aborts an in-flight steady-state DNS lookup when caller AbortSignal fires', async (t) => {
-    const config = await loadTestConfig(t);
+    const {config, heartbeatFilePath} = await loadTestConfig(t);
     const {logger, logs} = createRecordingLogger();
     const lookupStarted = Promise.withResolvers<void>();
     const pendingLookup = Promise.withResolvers<readonly string[]>();
@@ -2234,6 +2314,7 @@ describe('createDdnsSyncRunner', () => {
       fetch,
       dnsResolver,
       logger,
+      heartbeatFilePath,
     });
     await runner.syncOnce();
     const vultrCountAfterStartup = requests.filter(isVultrRequest).length;
@@ -2254,5 +2335,255 @@ describe('createDdnsSyncRunner', () => {
       vultrCountAfterStartup,
     );
     assert.equal(logs.errors.length, 0);
+  });
+
+  it('atomically records per-target heartbeat timestamps on startup and steady-state DNS-matched ticks without advancing failed targets', async (t) => {
+    const {config, heartbeatFilePath} = await loadTestConfig(t, {
+      IPV4_SUBDOMAIN: 'ipv4',
+      IPV6_SUBDOMAIN: 'ipv6',
+      DDNS_INTERVAL: '60',
+    });
+    const {logger} = createRecordingLogger();
+    const {dnsResolver} = createFakeDnsResolver({
+      resolve4: async () => ['203.0.113.10'],
+      resolve6: async () => ['2001:db8::1'],
+    });
+
+    let nowMs = 1_700_000_000_000;
+    let ipv6Down = false;
+    const {fetch} = createFakeFetch((request) => {
+      if (request.url === 'https://api.ipify.org') {
+        return new Response('203.0.113.10', {status: 200});
+      }
+      if (IPV6_PROVIDER_URLS.includes(request.url)) {
+        if (ipv6Down) {
+          throw new TypeError('fetch failed');
+        }
+        return new Response('2001:db8::1', {status: 200});
+      }
+      if (
+        request.url ===
+          'https://api.vultr.com/v2/domains/example.com/records?per_page=500' &&
+        request.method === 'GET'
+      ) {
+        return vultrPageResponse([
+          {
+            id: 'rec-a',
+            type: 'A',
+            name: 'ipv4',
+            data: '203.0.113.10',
+            ttl: 300,
+          },
+          {
+            id: 'rec-aaaa',
+            type: 'AAAA',
+            name: 'ipv6',
+            data: '2001:db8::1',
+            ttl: 300,
+          },
+        ]);
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    });
+
+    const runner = createDdnsSyncRunner(config, {
+      fetch,
+      dnsResolver,
+      logger,
+      heartbeatFilePath,
+      now: () => nowMs,
+    });
+
+    // Startup sync succeeds for both families -> healthy and no temp files left behind.
+    await runner.syncOnce();
+    assert.deepEqual((await readdir(dirname(heartbeatFilePath))).sort(), [
+      'heartbeat.json',
+      'vultr-api-key',
+    ]);
+    assert.deepEqual(
+      await evaluateHeartbeat({
+        targets: config.targets,
+        syncIntervalSeconds: config.syncIntervalSeconds,
+        filePath: heartbeatFilePath,
+        now: () => nowMs,
+      }),
+      {healthy: true},
+    );
+
+    // Steady-state DNS-matched tick refreshes both targets without calling Vultr.
+    nowMs += 60_000;
+    await runner.syncOnce();
+    assert.deepEqual(
+      await evaluateHeartbeat({
+        targets: config.targets,
+        syncIntervalSeconds: config.syncIntervalSeconds,
+        filePath: heartbeatFilePath,
+        now: () => nowMs + 180_000,
+      }),
+      {healthy: true},
+    );
+
+    // IPv6 outage begins; IPv4 keeps refreshing while IPv6 timestamp stays pinned at t=60_000.
+    ipv6Down = true;
+    nowMs += 180_001;
+    const partialOutcomes = await runner.syncOnce();
+    assert.equal(partialOutcomes[0]?.status, 'unchanged');
+    assert.equal(partialOutcomes[1]?.status, 'failed');
+
+    const degradedStatus = await evaluateHeartbeat({
+      targets: config.targets,
+      syncIntervalSeconds: config.syncIntervalSeconds,
+      filePath: heartbeatFilePath,
+      now: () => nowMs,
+    });
+    assert.equal(degradedStatus.healthy, false);
+    assert.match(degradedStatus.reason, /ipv6\.example\.com/);
+    assert.match(degradedStatus.reason, /stale/i);
+  });
+
+  it('aborts in-flight IP-discovery and Vultr HTTP requests when startUpdateLoop stops, without logging errors or writing heartbeats', async (t) => {
+    const scenarios: ReadonlyArray<{
+      readonly label: string;
+      readonly stallOn: 'ip-discovery' | 'vultr-list';
+    }> = [
+      {label: 'in-flight IP discovery', stallOn: 'ip-discovery'},
+      {label: 'in-flight Vultr zone listing', stallOn: 'vultr-list'},
+    ];
+
+    for (const scenario of scenarios) {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const dir = await mkdtemp(join(tmpdir(), 'vultr-ddns-sync-abort-'));
+      t.after(async () => {
+        await rm(dir, {recursive: true, force: true});
+      });
+      const heartbeatFilePath = join(dir, 'heartbeat.json');
+      const {config} = await loadTestConfig(t);
+      const {logger, logs} = createRecordingLogger();
+      const loopErrors: unknown[] = [];
+      const requestStarted = Promise.withResolvers<void>();
+      const requestAborted = Promise.withResolvers<void>();
+      const taskSettled = Promise.withResolvers<void>();
+      t.after(() => {
+        requestStarted.resolve();
+        requestAborted.resolve();
+        taskSettled.resolve();
+      });
+
+      const {fetch, requests} = createFakeFetch((request) => {
+        const shouldStall =
+          (scenario.stallOn === 'ip-discovery' &&
+            request.url === 'https://api.ipify.org') ||
+          (scenario.stallOn === 'vultr-list' && isVultrRequest(request));
+
+        if (!shouldStall) {
+          return new Response('203.0.113.10', {status: 200});
+        }
+
+        requestStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = request.signal;
+          assert.ok(signal, 'Expected composed AbortSignal on fetch');
+          const onAbort = () => {
+            requestAborted.resolve();
+            reject(signal.reason);
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, {once: true});
+        });
+      });
+
+      const runner = createDdnsSyncRunner(config, {
+        fetch,
+        logger,
+        heartbeatFilePath,
+        now: () => 1_700_000_000_000,
+      });
+
+      const loop = startUpdateLoop(
+        async (signal) => {
+          try {
+            await runner.syncOnce({signal});
+          } finally {
+            taskSettled.resolve();
+          }
+        },
+        60_000,
+        (error) => {
+          loopErrors.push(error);
+        },
+      );
+      t.after(() => loop.stop());
+
+      await requestStarted.promise;
+      loop.stop();
+      await requestAborted.promise;
+      await taskSettled.promise;
+
+      const requestCountAfterStop = requests.length;
+      t.mock.timers.tick(300_000);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.equal(requests.length, requestCountAfterStop, scenario.label);
+      assert.deepEqual(loopErrors, [], scenario.label);
+      assert.deepEqual(logs.errors, [], scenario.label);
+      assert.deepEqual(await readdir(dir), [], scenario.label);
+      t.mock.timers.reset();
+    }
+  });
+
+  it('logs heartbeat write failures without discarding completed DNS sync outcomes or blocking the sibling family', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'vultr-ddns-sync-hberr-'));
+    t.after(async () => {
+      await rm(dir, {recursive: true, force: true});
+    });
+    const unwritableHeartbeatPath = join(dir, 'missing-dir', 'heartbeat.json');
+    const {config} = await loadTestConfig(t, {
+      IPV4_SUBDOMAIN: 'ipv4',
+      IPV6_SUBDOMAIN: 'ipv6',
+    });
+    const {logger, logs} = createRecordingLogger();
+    const {fetch} = createFakeFetch((request) => {
+      if (request.url === 'https://api.ipify.org') {
+        return new Response('203.0.113.10', {status: 200});
+      }
+      if (request.url === 'https://api6.ipify.org') {
+        return new Response('2001:db8::1', {status: 200});
+      }
+      if (isVultrRequest(request) && request.method === 'GET') {
+        return vultrPageResponse([
+          {
+            id: 'rec-a',
+            type: 'A',
+            name: 'ipv4',
+            data: '203.0.113.10',
+            ttl: 300,
+          },
+          {
+            id: 'rec-aaaa',
+            type: 'AAAA',
+            name: 'ipv6',
+            data: '2001:db8::1',
+            ttl: 300,
+          },
+        ]);
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    });
+
+    const outcomes = await createDdnsSyncRunner(config, {
+      fetch,
+      logger,
+      heartbeatFilePath: unwritableHeartbeatPath,
+      now: () => 1_700_000_000_000,
+    }).syncOnce();
+
+    assert.equal(outcomes[0]?.status, 'unchanged');
+    assert.equal(outcomes[1]?.status, 'unchanged');
+    assert.equal(logs.errors.length, 2);
+    assert.match(logs.errors[0]?.message ?? '', /heartbeat/i);
   });
 });

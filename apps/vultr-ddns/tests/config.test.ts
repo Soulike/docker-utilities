@@ -4,7 +4,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, it} from 'node:test';
 
-import {loadConfig} from '../src/config.ts';
+import {
+  getTargetRecordKey,
+  loadConfig,
+  parseTargetConfig,
+} from '../src/config.ts';
 
 async function createTempApiKeyFile(
   t: {after(fn: () => Promise<void> | void): void},
@@ -219,5 +223,33 @@ describe('loadConfig', () => {
         }),
       /VULTR_API_KEY_FILE/,
     );
+  });
+});
+
+describe('parseTargetConfig', () => {
+  it('parses zone, targets (including @ apex), and DDNS_INTERVAL without requiring VULTR_API_KEY_FILE', () => {
+    const config = parseTargetConfig({
+      DOMAIN: 'example.com',
+      IPV4_SUBDOMAIN: '@',
+      IPV6_SUBDOMAIN: 'ipv6.ddns',
+      DDNS_INTERVAL: '45',
+    });
+
+    assert.deepEqual(config, {
+      zone: 'example.com',
+      syncIntervalSeconds: 45,
+      targets: [
+        {type: 'A', wireName: '', displayName: 'example.com'},
+        {
+          type: 'AAAA',
+          wireName: 'ipv6.ddns',
+          displayName: 'ipv6.ddns.example.com',
+        },
+      ],
+    });
+    assert.deepEqual(config.targets.map(getTargetRecordKey), [
+      'A:example.com',
+      'AAAA:ipv6.ddns.example.com',
+    ]);
   });
 });
