@@ -275,6 +275,43 @@ describe('heartbeat writer and evaluator', () => {
     assert.equal(symlinkStatus.healthy, false);
   });
 
+  it(
+    'rejects a FIFO at the heartbeat path without blocking open()',
+    {timeout: 2_000},
+    async (t) => {
+      if (process.platform === 'win32') {
+        t.skip('POSIX FIFOs are unavailable on Windows');
+        return;
+      }
+
+      const dir = await createTempDir(t);
+      const fifoPath = join(dir, 'heartbeat.fifo');
+      try {
+        await execFileAsync('mkfifo', [fifoPath]);
+      } catch (error: unknown) {
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          error.code === 'ENOENT'
+        ) {
+          t.skip('mkfifo command is unavailable');
+          return;
+        }
+        throw error;
+      }
+
+      const status = await evaluateHeartbeat({
+        targets: [IPV4_TARGET],
+        syncIntervalSeconds: 60,
+        filePath: fifoPath,
+        now: () => 1_700_000_000_000,
+      });
+      assert.equal(status.healthy, false);
+      assert.match(status.reason, /not a regular file/i);
+    },
+  );
+
   it('preserves all targets when concurrent recordTargetSuccess calls overlap', async (t) => {
     const dir = await createTempDir(t);
     const filePath = join(dir, 'heartbeat.json');

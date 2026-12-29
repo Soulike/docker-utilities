@@ -33,15 +33,54 @@ export interface ObservedIpResult {
   readonly canonicalAddress: string;
 }
 
+function getErrorCode(error: Error): string | undefined {
+  return 'code' in error &&
+    typeof error.code === 'string' &&
+    error.code.length > 0
+    ? error.code
+    : undefined;
+}
+
+function formatLeafError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  if (error.message.length > 0) {
+    return error.message;
+  }
+  return getErrorCode(error) ?? error.name;
+}
+
+function describeCause(cause: unknown): string | undefined {
+  if (!(cause instanceof Error)) {
+    return undefined;
+  }
+  if (cause.message.length > 0) {
+    return cause.message;
+  }
+  const code = getErrorCode(cause);
+  if (cause instanceof AggregateError) {
+    const subReasons = cause.errors
+      .map(formatLeafError)
+      .filter((reason) => reason.length > 0);
+    if (subReasons.length > 0) {
+      return code !== undefined
+        ? `${code}: ${subReasons.join(', ')}`
+        : subReasons.join(', ');
+    }
+  }
+  return code;
+}
+
 function describeFailureReason(error: unknown): string {
   if (!(error instanceof Error)) {
     return String(error);
   }
-  const cause = error.cause;
-  if (cause instanceof Error && cause.message.length > 0) {
-    return `${error.message} (${cause.message})`;
+  const causeDetail = describeCause(error.cause);
+  if (causeDetail !== undefined) {
+    return `${error.message} (${causeDetail})`;
   }
-  return error.message;
+  return formatLeafError(error);
 }
 
 async function queryObservedIpEndpoint(

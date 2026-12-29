@@ -132,7 +132,10 @@ async function readHeartbeatText(
   | {readonly ok: true; readonly text: string}
   | {readonly ok: false; readonly reason: string}
 > {
-  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const openFlags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
   let handle;
   try {
     handle = await open(filePath, openFlags);

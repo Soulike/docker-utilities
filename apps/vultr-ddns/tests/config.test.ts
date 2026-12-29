@@ -130,10 +130,10 @@ describe('loadConfig', () => {
     }
   });
 
-  it('rejects missing or whitespace-invalid DOMAIN', async (t) => {
+  it('rejects missing, whitespace-invalid, or dot-segment DOMAIN', async (t) => {
     const apiKeyFile = await createTempApiKeyFile(t, 'api-key');
 
-    for (const invalid of [undefined, '', '   ', 'example .com']) {
+    for (const invalid of [undefined, '', '   ', 'example .com', '.', '..']) {
       const env: NodeJS.ProcessEnv = {
         IPV4_SUBDOMAIN: 'home',
         VULTR_API_KEY_FILE: apiKeyFile,

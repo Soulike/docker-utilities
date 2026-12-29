@@ -20,11 +20,32 @@ import {
  * (`ttl`, `priority`) as strings.
  */
 
-const VULTR_API_BASE_URL = 'https://api.vultr.com/v2/domains';
+const VULTR_API_ORIGIN = 'https://api.vultr.com';
+const VULTR_DOMAINS_PATH_PREFIX = '/v2/domains';
 const VULTR_RECORDS_PER_PAGE = 500;
 
+function isUrlDotSegment(value: string): boolean {
+  return value === '.' || value === '..';
+}
+
+function encodePathSegment(label: string, value: string): string {
+  if (value.length === 0 || isUrlDotSegment(value)) {
+    throw new Error(`Invalid Vultr API ${label} path segment: "${value}".`);
+  }
+  const encoded = encodeURIComponent(value);
+  if (isUrlDotSegment(encoded)) {
+    throw new Error(`Invalid Vultr API ${label} path segment: "${value}".`);
+  }
+  return encoded;
+}
+
 const VultrDnsRecordSchema = z.object({
-  id: z.string().min(1),
+  id: z
+    .string()
+    .min(1)
+    .refine((id) => !isUrlDotSegment(id), {
+      message: 'Record ID must not be a URL dot-segment ("." or "..")',
+    }),
   type: z.string(),
   name: z.string(),
   data: z.string(),
@@ -97,13 +118,18 @@ export function createVultrDnsClient(
   }
 
   function buildZoneRecordsUrl(zone: string, recordId?: string): URL {
-    const encodedZone = encodeURIComponent(zone);
-    if (recordId === undefined) {
-      return new URL(`${VULTR_API_BASE_URL}/${encodedZone}/records`);
+    const encodedZone = encodePathSegment('zone', zone);
+    const expectedPathname =
+      recordId === undefined
+        ? `${VULTR_DOMAINS_PATH_PREFIX}/${encodedZone}/records`
+        : `${VULTR_DOMAINS_PATH_PREFIX}/${encodedZone}/records/${encodePathSegment('record ID', recordId)}`;
+    const url = new URL(`${VULTR_API_ORIGIN}${expectedPathname}`);
+    if (url.pathname !== expectedPathname) {
+      throw new Error(
+        `Constructed Vultr API URL pathname "${url.pathname}" altered expected path segments.`,
+      );
     }
-    return new URL(
-      `${VULTR_API_BASE_URL}/${encodedZone}/records/${encodeURIComponent(recordId)}`,
-    );
+    return url;
   }
 
   async function listRecords(

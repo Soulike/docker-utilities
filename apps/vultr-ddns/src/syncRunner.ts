@@ -1,4 +1,4 @@
-import {resolve4, resolve6} from 'node:dns/promises';
+import {Resolver} from 'node:dns/promises';
 
 import {Logger} from 'logger';
 
@@ -11,7 +11,7 @@ import {
   createHeartbeatWriter,
   DEFAULT_HEARTBEAT_FILE_PATH,
 } from './heartbeat.ts';
-import {DEFAULT_REQUEST_TIMEOUT_MS} from './http.ts';
+import {composeAbortSignal, DEFAULT_REQUEST_TIMEOUT_MS} from './http.ts';
 import {canonicalizeIpAddress} from './ipAddress.ts';
 import {fetchObservedIp, type ObservedIpResult} from './observedIp.ts';
 import {createVultrDnsClient, type VultrDnsRecord} from './vultrDnsClient.ts';
@@ -22,14 +22,44 @@ export interface SyncLogger {
 }
 
 export interface DnsResolver {
-  resolve4(hostname: string): Promise<readonly string[]>;
-  resolve6(hostname: string): Promise<readonly string[]>;
+  resolve4(hostname: string, signal: AbortSignal): Promise<readonly string[]>;
+  resolve6(hostname: string, signal: AbortSignal): Promise<readonly string[]>;
 }
 
-const defaultDnsResolver: DnsResolver = {
-  resolve4,
-  resolve6,
-};
+export function createCancellableDnsResolver(
+  servers?: readonly string[],
+): DnsResolver {
+  async function runLookup(
+    lookup: (resolver: Resolver) => Promise<readonly string[]>,
+    signal: AbortSignal,
+  ): Promise<readonly string[]> {
+    signal.throwIfAborted();
+    const resolver = new Resolver();
+    if (servers !== undefined) {
+      resolver.setServers([...servers]);
+    }
+    const onAbort = () => {
+      resolver.cancel();
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    try {
+      return await lookup(resolver);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  return {
+    resolve4(hostname, signal) {
+      return runLookup((resolver) => resolver.resolve4(hostname), signal);
+    },
+    resolve6(hostname, signal) {
+      return runLookup((resolver) => resolver.resolve6(hostname), signal);
+    },
+  };
+}
+
+const defaultDnsResolver: DnsResolver = createCancellableDnsResolver();
 
 export interface DdnsSyncRunnerDependencies {
   readonly fetch?: typeof globalThis.fetch;
@@ -61,18 +91,20 @@ export interface DdnsSyncRunner {
   syncOnce(options?: SyncOnceOptions): Promise<readonly TargetSyncOutcome[]>;
 }
 
+type NeedsVultrStep = {
+  readonly status: 'needs-vultr';
+  readonly target: TargetRecord;
+  readonly address: string;
+  readonly canonicalAddress: string;
+};
+
 type TargetSyncStep =
   | {
       readonly status: 'dns-matched';
       readonly target: TargetRecord;
       readonly address: string;
     }
-  | {
-      readonly status: 'needs-vultr';
-      readonly target: TargetRecord;
-      readonly address: string;
-      readonly canonicalAddress: string;
-    }
+  | NeedsVultrStep
   | {
       readonly status: 'failed';
       readonly target: TargetRecord;
@@ -87,55 +119,57 @@ type ZoneListingState =
 function lookupDnsRecords(
   resolver: DnsResolver,
   target: TargetRecord,
+  signal: AbortSignal,
 ): Promise<readonly string[]> {
   switch (target.type) {
     case 'A':
-      return resolver.resolve4(target.displayName);
+      return resolver.resolve4(target.displayName, signal);
     case 'AAAA':
-      return resolver.resolve6(target.displayName);
+      return resolver.resolve6(target.displayName, signal);
   }
 }
 
 async function resolveTargetDns(
   resolver: DnsResolver,
   target: TargetRecord,
-  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  callerSignal: AbortSignal | undefined,
 ): Promise<readonly string[]> {
-  signal?.throwIfAborted();
-  const lookupPromise = lookupDnsRecords(resolver, target);
-
-  if (signal === undefined) {
-    return lookupPromise;
-  }
+  callerSignal?.throwIfAborted();
+  const lookupSignal = composeAbortSignal(timeoutMs, callerSignal);
+  const lookupPromise = lookupDnsRecords(resolver, target, lookupSignal);
 
   let onAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
     onAbort = () => {
       reject(
-        signal.reason ??
+        lookupSignal.reason ??
           new DOMException('The operation was aborted.', 'AbortError'),
       );
     };
-    if (signal.aborted) {
+    if (lookupSignal.aborted) {
       onAbort();
       return;
     }
-    signal.addEventListener('abort', onAbort, {once: true});
+    lookupSignal.addEventListener('abort', onAbort, {once: true});
   });
 
   try {
     const result = await Promise.race([lookupPromise, abortPromise]);
-    signal.throwIfAborted();
+    lookupSignal.throwIfAborted();
     return result;
   } catch (error: unknown) {
-    if (signal.aborted) {
+    if (lookupSignal.aborted) {
       void lookupPromise.catch(() => undefined);
-      throw signal.reason ?? error;
+      if (callerSignal?.aborted) {
+        throw callerSignal.reason ?? error;
+      }
+      throw lookupSignal.reason ?? error;
     }
     throw error;
   } finally {
     if (onAbort !== undefined) {
-      signal.removeEventListener('abort', onAbort);
+      lookupSignal.removeEventListener('abort', onAbort);
     }
   }
 }
@@ -192,7 +226,12 @@ export function createDdnsSyncRunner(
   ): Promise<boolean> {
     let addresses: readonly string[];
     try {
-      addresses = await resolveTargetDns(dnsResolver, target, signal);
+      addresses = await resolveTargetDns(
+        dnsResolver,
+        target,
+        requestTimeoutMs,
+        signal,
+      );
     } catch (error: unknown) {
       if (signal?.aborted) {
         throw signal.reason ?? error;
@@ -261,15 +300,16 @@ export function createDdnsSyncRunner(
   }
 
   async function reconcileTarget(
-    target: TargetRecord,
-    address: string,
-    canonicalAddress: string,
+    step: NeedsVultrStep,
     zoneRecords: readonly VultrDnsRecord[],
     signal: AbortSignal | undefined,
   ): Promise<TargetSyncOutcome> {
+    const {target, address, canonicalAddress} = step;
+    const expectedWireName = target.wireName.toLowerCase();
     const matches = zoneRecords.filter(
       (record) =>
-        record.name === target.wireName && record.type === target.type,
+        record.name.toLowerCase() === expectedWireName &&
+        record.type.toUpperCase() === target.type,
     );
 
     if (matches.length === 0) {
@@ -392,9 +432,7 @@ export function createDdnsSyncRunner(
             case 'loaded':
               try {
                 outcome = await reconcileTarget(
-                  step.target,
-                  step.address,
-                  step.canonicalAddress,
+                  step,
                   zoneListing.records,
                   signal,
                 );

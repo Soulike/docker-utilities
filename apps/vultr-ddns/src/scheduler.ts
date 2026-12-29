@@ -1,33 +1,20 @@
+import {parsePositiveIntegerEnvSeconds} from './env.ts';
+
 const DEFAULT_DDNS_INTERVAL_SECONDS = 600;
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_DDNS_INTERVAL_SECONDS = Math.floor(MAX_TIMEOUT_MS / 1000);
 
 export interface UpdateLoopHandle {
   stop(): void;
 }
 
 export function parseDDNSInterval(rawInterval: string | undefined): number {
-  if (rawInterval === undefined) {
-    return DEFAULT_DDNS_INTERVAL_SECONDS;
-  }
-
-  if (!/^\d+$/.test(rawInterval)) {
-    throw new Error(
-      `Environment variable DDNS_INTERVAL must be a positive integer, received "${rawInterval}".`,
-    );
-  }
-
-  const seconds = Number(rawInterval);
-  if (
-    !Number.isSafeInteger(seconds) ||
-    seconds <= 0 ||
-    seconds * 1000 > MAX_TIMEOUT_MS
-  ) {
-    throw new Error(
-      `Environment variable DDNS_INTERVAL must be between 1 and ${Math.floor(MAX_TIMEOUT_MS / 1000)} seconds, received "${rawInterval}".`,
-    );
-  }
-
-  return seconds;
+  return parsePositiveIntegerEnvSeconds({
+    envVarName: 'DDNS_INTERVAL',
+    rawValue: rawInterval,
+    defaultSeconds: DEFAULT_DDNS_INTERVAL_SECONDS,
+    maxSeconds: MAX_DDNS_INTERVAL_SECONDS,
+  });
 }
 
 function isShutdownCancellation(error: unknown, signal: AbortSignal): boolean {

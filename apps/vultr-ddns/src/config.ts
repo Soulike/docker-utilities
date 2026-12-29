@@ -1,11 +1,11 @@
 import {readFile} from 'node:fs/promises';
 import process from 'node:process';
 
+import {parsePositiveIntegerEnvSeconds} from './env.ts';
 import {parseDDNSInterval} from './scheduler.ts';
 
 // RFC 2181 §8 defines DNS TTL as a positive 31-bit integer (max 2^31 - 1).
 const MAX_RECORD_TTL_SECONDS = 2_147_483_647;
-const POSITIVE_INTEGER_PATTERN = /^\d+$/;
 const WHITESPACE_PATTERN = /\s/;
 
 export type DnsRecordType = 'A' | 'AAAA';
@@ -37,10 +37,12 @@ function parseZone(rawZone: string | undefined): string {
   if (
     rawZone === undefined ||
     rawZone.length === 0 ||
-    WHITESPACE_PATTERN.test(rawZone)
+    WHITESPACE_PATTERN.test(rawZone) ||
+    rawZone === '.' ||
+    rawZone === '..'
   ) {
     throw new Error(
-      `Environment variable DOMAIN must be a non-empty DNS zone without whitespace, received ${rawZone === undefined ? 'undefined' : `"${rawZone}"`}.`,
+      `Environment variable DOMAIN must be a non-empty DNS zone without whitespace or dot-segments, received ${rawZone === undefined ? 'undefined' : `"${rawZone}"`}.`,
     );
   }
   return rawZone;
@@ -50,28 +52,12 @@ function parseRecordTtl(
   rawTtl: string | undefined,
   fallbackSeconds: number,
 ): number {
-  if (rawTtl === undefined) {
-    return fallbackSeconds;
-  }
-
-  if (!POSITIVE_INTEGER_PATTERN.test(rawTtl)) {
-    throw new Error(
-      `Environment variable DNS_TTL must be a positive integer, received "${rawTtl}".`,
-    );
-  }
-
-  const seconds = Number(rawTtl);
-  if (
-    !Number.isSafeInteger(seconds) ||
-    seconds <= 0 ||
-    seconds > MAX_RECORD_TTL_SECONDS
-  ) {
-    throw new Error(
-      `Environment variable DNS_TTL must be between 1 and ${MAX_RECORD_TTL_SECONDS} seconds, received "${rawTtl}".`,
-    );
-  }
-
-  return seconds;
+  return parsePositiveIntegerEnvSeconds({
+    envVarName: 'DNS_TTL',
+    rawValue: rawTtl,
+    defaultSeconds: fallbackSeconds,
+    maxSeconds: MAX_RECORD_TTL_SECONDS,
+  });
 }
 
 function parseTargetRecord(
