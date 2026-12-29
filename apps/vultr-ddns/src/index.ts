@@ -2,31 +2,26 @@ import process from 'node:process';
 
 import {Logger} from 'logger';
 
-import {startUpdateLoop} from './scheduler.ts';
-import {loadConfig, syncOnce} from './sync.ts';
+import {UpdateLoop} from './scheduler.ts';
+import {DdnsUpdater, loadConfig} from './sync.ts';
 
 const config = await loadConfig(process.env);
-let startupPending = true;
+const updater = new DdnsUpdater(config);
 
 Logger.info(
   `Starting vultr-ddns for ${config.zone} (${config.targets.map((t) => `${t.displayName} ${t.type}`).join(', ')}; interval ${config.syncIntervalSeconds}s, TTL ${config.recordTtlSeconds}s).`,
 );
 
-const loop = startUpdateLoop(
+const loop = new UpdateLoop(
   async (signal) => {
-    const results = await syncOnce(config, {
-      skipDnsCheck: startupPending,
-      signal,
-    });
-    if (results.every((r) => r.status !== 'failed')) {
-      startupPending = false;
-    }
+    await updater.syncOnce(signal);
   },
   config.syncIntervalSeconds * 1000,
   (error) => {
     Logger.error('Unexpected error during DDNS sync.', error);
   },
 );
+loop.start();
 
 const shutdown = () => {
   process.off('SIGINT', shutdown);

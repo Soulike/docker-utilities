@@ -4,14 +4,9 @@ import process from 'node:process';
 
 import {Logger} from 'logger';
 
-import {canonicalizeIp, discoverIp, type RecordType} from './ip.ts';
+import {IpDiscovery, ipDiscovery, type RecordType} from './ip.ts';
 import {parseDDNSInterval, parsePositiveIntSeconds} from './scheduler.ts';
-import {
-  createRecord,
-  listRecords,
-  updateRecord,
-  type VultrRecord,
-} from './vultr.ts';
+import {VultrDnsClient, type VultrRecord} from './vultr.ts';
 
 const MAX_DNS_TTL_SECONDS = 2_147_483_647;
 
@@ -36,17 +31,19 @@ export interface TargetSyncResult {
   readonly target: TargetRecord;
 }
 
-export interface SyncOptions {
+export type DnsLookup = (
+  type: RecordType,
+  hostname: string,
+  signal?: AbortSignal,
+) => Promise<readonly string[]>;
+
+export interface DdnsUpdaterOptions {
   readonly fetch?: typeof globalThis.fetch;
-  readonly resolveDns?: (
-    type: RecordType,
-    hostname: string,
-    signal?: AbortSignal,
-  ) => Promise<readonly string[]>;
-  readonly logger?: Pick<typeof Logger, 'info' | 'error'>;
-  readonly skipDnsCheck?: boolean;
-  readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  readonly resolveDns?: DnsLookup;
+  readonly logger?: Pick<typeof Logger, 'info' | 'error'>;
+  readonly ipDiscovery?: IpDiscovery;
+  readonly vultrClient?: VultrDnsClient;
 }
 
 function parseTarget(
@@ -110,90 +107,66 @@ export async function loadConfig(
   return {zone, apiKey, syncIntervalSeconds, recordTtlSeconds, targets};
 }
 
-async function defaultResolveDns(
-  type: RecordType,
-  hostname: string,
-  signal?: AbortSignal,
-): Promise<readonly string[]> {
-  signal?.throwIfAborted();
-  const resolver = new Resolver({timeout: 5_000, tries: 2});
-  const onAbort = () => resolver.cancel();
-  signal?.addEventListener('abort', onAbort, {once: true});
-  try {
-    return type === 'A'
-      ? await resolver.resolve4(hostname)
-      : await resolver.resolve6(hostname);
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
+export class DdnsUpdater {
+  private readonly config: DdnsConfig;
+  private readonly ipDiscovery: IpDiscovery;
+  private readonly vultrClient: VultrDnsClient;
+  private readonly resolveDns: DnsLookup;
+  private readonly logger: Pick<typeof Logger, 'info' | 'error'>;
+  private readonly reconciledTargets = new Set<string>();
+
+  public constructor(config: DdnsConfig, options: DdnsUpdaterOptions = {}) {
+    const clientOpts = {
+      ...(options.fetch ? {fetch: options.fetch} : {}),
+      ...(options.timeoutMs !== undefined
+        ? {timeoutMs: options.timeoutMs}
+        : {}),
+    };
+    this.config = config;
+    this.ipDiscovery =
+      options.ipDiscovery ??
+      (options.fetch || options.timeoutMs !== undefined
+        ? new IpDiscovery(clientOpts)
+        : ipDiscovery);
+    this.vultrClient =
+      options.vultrClient ?? new VultrDnsClient(config.apiKey, clientOpts);
+    this.resolveDns = options.resolveDns ?? DdnsUpdater.defaultResolveDns;
+    this.logger = options.logger ?? Logger;
   }
-}
 
-export async function syncOnce(
-  config: DdnsConfig,
-  options: SyncOptions = {},
-): Promise<readonly TargetSyncResult[]> {
-  const logger = options.logger ?? Logger;
-  const resolveDns = options.resolveDns ?? defaultResolveDns;
-  const {signal} = options;
-  const reqOpts = {
-    ...(options.fetch ? {fetch: options.fetch} : {}),
-    ...(signal ? {signal} : {}),
-    ...(options.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {}),
-  };
+  public async syncOnce(
+    signal?: AbortSignal,
+  ): Promise<readonly TargetSyncResult[]> {
+    type Pending = {
+      readonly target: TargetRecord;
+      readonly address: string;
+      readonly canonical: string;
+    };
 
-  type Pending = {
-    readonly target: TargetRecord;
-    readonly address: string;
-    readonly canonical: string;
-  };
+    const results = new Map<TargetRecord, TargetSyncResult>();
+    const pending: Pending[] = [];
 
-  const results = new Map<TargetRecord, TargetSyncResult>();
-  const pending: Pending[] = [];
+    for (const target of this.config.targets) {
+      signal?.throwIfAborted();
+      try {
+        const {address, canonical} = await this.ipDiscovery.discover(
+          target.type,
+          signal,
+        );
 
-  for (const target of config.targets) {
-    signal?.throwIfAborted();
-    try {
-      const {address, canonical} = await discoverIp(target.type, reqOpts);
-
-      if (!options.skipDnsCheck) {
-        try {
-          const dnsIps = await resolveDns(
-            target.type,
-            target.displayName,
-            signal,
-          );
-          if (
-            dnsIps.length === 1 &&
-            dnsIps[0] !== undefined &&
-            canonicalizeIp(target.type, dnsIps[0]) === canonical
-          ) {
-            results.set(target, {status: 'unchanged', target});
-            continue;
-          }
-        } catch (error: unknown) {
-          if (signal?.aborted) throw signal.reason ?? error;
+        const targetKey = `${target.type}:${target.displayName}`;
+        if (
+          this.reconciledTargets.has(targetKey) &&
+          (await this.isDnsUpToDate(target, canonical, signal))
+        ) {
+          results.set(target, {status: 'unchanged', target});
+          continue;
         }
-      }
 
-      pending.push({target, address, canonical});
-    } catch (error: unknown) {
-      if (signal?.aborted) throw signal.reason ?? error;
-      logger.error(
-        `Failed to sync DNS ${target.type} record for ${target.displayName}.`,
-        error,
-      );
-      results.set(target, {status: 'failed', target});
-    }
-  }
-
-  if (pending.length > 0) {
-    let zoneRecords: readonly VultrRecord[] | undefined;
-    try {
-      zoneRecords = await listRecords(config.apiKey, config.zone, reqOpts);
-    } catch (error: unknown) {
-      if (signal?.aborted) throw signal.reason ?? error;
-      for (const {target} of pending) {
-        logger.error(
+        pending.push({target, address, canonical});
+      } catch (error: unknown) {
+        if (signal?.aborted) throw signal.reason ?? error;
+        this.logger.error(
           `Failed to sync DNS ${target.type} record for ${target.displayName}.`,
           error,
         );
@@ -201,75 +174,158 @@ export async function syncOnce(
       }
     }
 
-    if (zoneRecords !== undefined) {
-      for (const {target, address, canonical} of pending) {
-        signal?.throwIfAborted();
-        try {
-          const matches = zoneRecords.filter(
-            (r) =>
-              r.name.toLowerCase() === target.wireName.toLowerCase() &&
-              r.type.toUpperCase() === target.type,
-          );
-
-          if (matches.length === 0) {
-            await createRecord(
-              config.apiKey,
-              config.zone,
-              {
-                type: target.type,
-                name: target.wireName,
-                data: address,
-                ttl: config.recordTtlSeconds,
-              },
-              reqOpts,
-            );
-            logger.info(
-              `Created DNS ${target.type} record for ${target.displayName} with ${address} (TTL ${config.recordTtlSeconds}s).`,
-            );
-            results.set(target, {status: 'created', target});
-          } else if (matches.length > 1) {
-            throw new Error(
-              `Found ${matches.length} duplicate DNS ${target.type} records for ${target.displayName}.`,
-            );
-          } else {
-            const [existing] = matches;
-            if (existing === undefined) continue;
-            if (
-              canonicalizeIp(target.type, existing.data) === canonical &&
-              existing.ttl === config.recordTtlSeconds
-            ) {
-              results.set(target, {status: 'unchanged', target});
-            } else {
-              await updateRecord(
-                config.apiKey,
-                config.zone,
-                existing.id,
-                {
-                  name: target.wireName,
-                  data: address,
-                  ttl: config.recordTtlSeconds,
-                },
-                reqOpts,
-              );
-              logger.info(
-                `Updated DNS ${target.type} record for ${target.displayName} to ${address} (TTL ${config.recordTtlSeconds}s).`,
-              );
-              results.set(target, {status: 'updated', target});
-            }
-          }
-        } catch (error: unknown) {
-          if (signal?.aborted) throw signal.reason ?? error;
-          logger.error(
+    if (pending.length > 0) {
+      let zoneRecords: readonly VultrRecord[] | undefined;
+      try {
+        zoneRecords = await this.vultrClient.listRecords(
+          this.config.zone,
+          signal,
+        );
+      } catch (error: unknown) {
+        if (signal?.aborted) throw signal.reason ?? error;
+        for (const {target} of pending) {
+          this.logger.error(
             `Failed to sync DNS ${target.type} record for ${target.displayName}.`,
             error,
           );
           results.set(target, {status: 'failed', target});
         }
       }
+
+      if (zoneRecords !== undefined) {
+        for (const item of pending) {
+          signal?.throwIfAborted();
+          try {
+            const status = await this.reconcileTarget(
+              item.target,
+              item.address,
+              item.canonical,
+              zoneRecords,
+              signal,
+            );
+            this.reconciledTargets.add(
+              `${item.target.type}:${item.target.displayName}`,
+            );
+            results.set(item.target, {status, target: item.target});
+          } catch (error: unknown) {
+            if (signal?.aborted) throw signal.reason ?? error;
+            this.logger.error(
+              `Failed to sync DNS ${item.target.type} record for ${item.target.displayName}.`,
+              error,
+            );
+            results.set(item.target, {status: 'failed', target: item.target});
+          }
+        }
+      }
+    }
+
+    return this.config.targets.map(
+      (target) => results.get(target) ?? {status: 'failed', target},
+    );
+  }
+
+  private async isDnsUpToDate(
+    target: TargetRecord,
+    canonical: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      const dnsIps = await this.resolveDns(
+        target.type,
+        target.displayName,
+        signal,
+      );
+      return (
+        dnsIps.length === 1 &&
+        dnsIps[0] !== undefined &&
+        IpDiscovery.canonicalize(target.type, dnsIps[0]) === canonical
+      );
+    } catch (error: unknown) {
+      if (signal?.aborted) throw signal.reason ?? error;
+      return false;
     }
   }
 
-  return config.targets.map(
-    (target) => results.get(target) ?? {status: 'failed', target},
-  );
+  private async reconcileTarget(
+    target: TargetRecord,
+    address: string,
+    canonical: string,
+    zoneRecords: readonly VultrRecord[],
+    signal?: AbortSignal,
+  ): Promise<'created' | 'updated' | 'unchanged'> {
+    const matches = zoneRecords.filter(
+      (r) =>
+        r.name.toLowerCase() === target.wireName.toLowerCase() &&
+        r.type.toUpperCase() === target.type,
+    );
+
+    if (matches.length === 0) {
+      await this.vultrClient.createRecord(
+        this.config.zone,
+        {
+          type: target.type,
+          name: target.wireName,
+          data: address,
+          ttl: this.config.recordTtlSeconds,
+        },
+        signal,
+      );
+      this.logger.info(
+        `Created DNS ${target.type} record for ${target.displayName} with ${address} (TTL ${this.config.recordTtlSeconds}s).`,
+      );
+      return 'created';
+    }
+
+    if (matches.length > 1) {
+      throw new Error(
+        `Found ${matches.length} duplicate DNS ${target.type} records for ${target.displayName}.`,
+      );
+    }
+
+    const [existing] = matches;
+    if (existing === undefined) {
+      throw new Error(
+        `Missing DNS ${target.type} record for ${target.displayName}.`,
+      );
+    }
+    if (
+      IpDiscovery.canonicalize(target.type, existing.data) === canonical &&
+      existing.ttl === this.config.recordTtlSeconds
+    ) {
+      return 'unchanged';
+    }
+
+    await this.vultrClient.updateRecord(
+      this.config.zone,
+      existing.id,
+      {
+        name: target.wireName,
+        data: address,
+        ttl: this.config.recordTtlSeconds,
+      },
+      signal,
+    );
+    this.logger.info(
+      `Updated DNS ${target.type} record for ${target.displayName} to ${address} (TTL ${this.config.recordTtlSeconds}s).`,
+    );
+    return 'updated';
+  }
+
+  private static async defaultResolveDns(
+    type: RecordType,
+    hostname: string,
+    signal?: AbortSignal,
+  ): Promise<readonly string[]> {
+    signal?.throwIfAborted();
+    const resolver = new Resolver({timeout: 5_000, tries: 2});
+    const onAbort = () => resolver.cancel();
+    signal?.addEventListener('abort', onAbort, {once: true});
+    try {
+      return type === 'A'
+        ? await resolver.resolve4(hostname)
+        : await resolver.resolve6(hostname);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
 }

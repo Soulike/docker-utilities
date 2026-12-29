@@ -1,10 +1,6 @@
 const DEFAULT_DDNS_INTERVAL_SECONDS = 600;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
-export interface UpdateLoopHandle {
-  stop(): void;
-}
-
 export function parsePositiveIntSeconds(
   envName: string,
   raw: string | undefined,
@@ -35,78 +31,80 @@ export function parseDDNSInterval(rawInterval: string | undefined): number {
   );
 }
 
-function isShutdownCancellation(error: unknown, signal: AbortSignal): boolean {
-  if (!signal.aborted) {
-    return false;
-  }
-  if (error === signal.reason) {
-    return true;
-  }
-  if (error instanceof Error) {
-    return error.cause === signal.reason || error.name === 'AbortError';
-  }
-  return false;
-}
+export class UpdateLoop {
+  private readonly task: (signal: AbortSignal) => Promise<void>;
+  private readonly intervalMs: number;
+  private readonly onError: (error: unknown) => void;
+  private readonly shutdownController = new AbortController();
+  private started = false;
+  private stopped = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
-export function startUpdateLoop(
-  task: (signal: AbortSignal) => Promise<void>,
-  intervalMs: number,
-  onError: (error: unknown) => void,
-): UpdateLoopHandle {
-  if (
-    !Number.isFinite(intervalMs) ||
-    intervalMs <= 0 ||
-    intervalMs > MAX_TIMEOUT_MS
+  public constructor(
+    task: (signal: AbortSignal) => Promise<void>,
+    intervalMs: number,
+    onError: (error: unknown) => void,
   ) {
-    throw new RangeError(
-      `Update loop interval must be between 1 and ${MAX_TIMEOUT_MS} ms, received ${intervalMs}.`,
+    if (
+      !Number.isFinite(intervalMs) ||
+      intervalMs <= 0 ||
+      intervalMs > MAX_TIMEOUT_MS
+    ) {
+      throw new RangeError(
+        `Update loop interval must be between 1 and ${MAX_TIMEOUT_MS} ms, received ${intervalMs}.`,
+      );
+    }
+    this.task = task;
+    this.intervalMs = intervalMs;
+    this.onError = onError;
+  }
+
+  public start(): void {
+    if (this.started || this.stopped) return;
+    this.started = true;
+    void this.runOnce();
+  }
+
+  public stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    this.shutdownController.abort(
+      new DOMException('Update loop stopped.', 'AbortError'),
     );
   }
 
-  const shutdownController = new AbortController();
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  private scheduleNext(): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.runOnce();
+    }, this.intervalMs);
+  }
 
-  const scheduleNext = () => {
-    if (stopped) {
-      return;
-    }
-    timer = setTimeout(() => {
-      timer = undefined;
-      void runOnce();
-    }, intervalMs);
-  };
-
-  const runOnce = async () => {
-    if (stopped) {
-      return;
-    }
+  private async runOnce(): Promise<void> {
+    if (this.stopped) return;
     try {
-      await task(shutdownController.signal);
+      await this.task(this.shutdownController.signal);
     } catch (error: unknown) {
-      if (!isShutdownCancellation(error, shutdownController.signal)) {
-        onError(error);
+      if (!this.isShutdownCancellation(error)) {
+        this.onError(error);
       }
     } finally {
-      scheduleNext();
+      this.scheduleNext();
     }
-  };
+  }
 
-  void runOnce();
-
-  return {
-    stop() {
-      if (stopped) {
-        return;
-      }
-      stopped = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      shutdownController.abort(
-        new DOMException('Update loop stopped.', 'AbortError'),
-      );
-    },
-  };
+  private isShutdownCancellation(error: unknown): boolean {
+    const signal = this.shutdownController.signal;
+    if (!signal.aborted) return false;
+    if (error === signal.reason) return true;
+    if (error instanceof Error) {
+      return error.cause === signal.reason || error.name === 'AbortError';
+    }
+    return false;
+  }
 }

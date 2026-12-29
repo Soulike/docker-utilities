@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 
-import {parseDDNSInterval, startUpdateLoop} from '../src/scheduler.ts';
+import {parseDDNSInterval, UpdateLoop} from '../src/scheduler.ts';
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {
@@ -37,12 +37,12 @@ describe('parseDDNSInterval', () => {
   });
 });
 
-describe('startUpdateLoop', () => {
-  it('runs immediately and waits for settlement before scheduling the next run', async (t) => {
+describe('UpdateLoop', () => {
+  it('runs immediately on start and waits for settlement before scheduling the next run', async (t) => {
     t.mock.timers.enable({apis: ['setTimeout']});
     const pendingRuns: Array<PromiseWithResolvers<void>> = [];
 
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       () => {
         const deferred = Promise.withResolvers<void>();
         pendingRuns.push(deferred);
@@ -54,6 +54,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop.stop());
+    loop.start();
 
     assert.equal(pendingRuns.length, 1);
 
@@ -83,7 +84,7 @@ describe('startUpdateLoop', () => {
     const errors: unknown[] = [];
     let attempts = 0;
 
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -96,6 +97,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop.stop());
+    loop.start();
 
     await flushMicrotasks();
     assert.equal(attempts, 1);
@@ -112,7 +114,7 @@ describe('startUpdateLoop', () => {
     const firstRun = Promise.withResolvers<void>();
     let attempts = 0;
 
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       () => {
         attempts += 1;
         return firstRun.promise;
@@ -121,6 +123,7 @@ describe('startUpdateLoop', () => {
       () => {},
     );
     t.after(() => loop.stop());
+    loop.start();
 
     assert.equal(attempts, 1);
     loop.stop();
@@ -141,7 +144,7 @@ describe('startUpdateLoop', () => {
     t.after(() => abortObserved.resolve(undefined));
 
     let attempts = 0;
-    const loop = startUpdateLoop(
+    const loop = new UpdateLoop(
       async (signal) => {
         attempts += 1;
         receivedSignals.push(signal);
@@ -166,6 +169,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop.stop());
+    loop.start();
 
     await flushMicrotasks();
     assert.equal(attempts, 1);
@@ -188,8 +192,9 @@ describe('startUpdateLoop', () => {
     assert.equal(reason, activeSignal.reason);
     await flushMicrotasks();
 
-    // Calling stop() again is idempotent.
+    // Calling stop() or start() again after stop is a safe no-op.
     loop.stop();
+    loop.start();
 
     t.mock.timers.tick(10_000);
     await flushMicrotasks();
@@ -213,15 +218,13 @@ describe('startUpdateLoop', () => {
     });
 
     let attempts = 0;
-    const loop1 = startUpdateLoop(
+    const loop1 = new UpdateLoop(
       async (signal) => {
         attempts += 1;
         if (attempts === 1) {
-          // Loop is still running, so an AbortError from inside the task is an operational error.
           throw unexpectedAbort;
         }
         await secondRun.promise;
-        // Simulate a Node fs/timers AbortError wrapping signal.reason as cause.
         throw Object.assign(new Error('The operation was aborted'), {
           name: 'AbortError',
           cause: signal.reason,
@@ -233,6 +236,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop1.stop());
+    loop1.start();
 
     await flushMicrotasks();
     assert.deepEqual(errors, [unexpectedAbort]);
@@ -244,9 +248,8 @@ describe('startUpdateLoop', () => {
     await flushMicrotasks();
     assert.deepEqual(errors, [unexpectedAbort]);
 
-    // A non-abort operational failure occurring after stop() is still reported to onError.
     const loop2Errors: unknown[] = [];
-    const loop2 = startUpdateLoop(
+    const loop2 = new UpdateLoop(
       async () => {
         await thirdRun.promise;
         throw cleanupFailure;
@@ -257,6 +260,7 @@ describe('startUpdateLoop', () => {
       },
     );
     t.after(() => loop2.stop());
+    loop2.start();
 
     loop2.stop();
     thirdRun.resolve();
@@ -268,7 +272,7 @@ describe('startUpdateLoop', () => {
     for (const invalidMs of [0, -100, Number.NaN, 2_147_483_648]) {
       assert.throws(
         () =>
-          startUpdateLoop(
+          new UpdateLoop(
             async () => {},
             invalidMs,
             () => {},

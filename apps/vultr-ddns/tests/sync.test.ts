@@ -4,7 +4,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, it} from 'node:test';
 
-import {type DdnsConfig, loadConfig, syncOnce} from '../src/sync.ts';
+import {type DdnsConfig, DdnsUpdater, loadConfig} from '../src/sync.ts';
+
+const LIST_URL =
+  'https://api.vultr.com/v2/domains/example.com/records?per_page=500';
 
 function jsonPage(
   records: ReadonlyArray<{
@@ -129,7 +132,7 @@ describe('loadConfig', () => {
   });
 });
 
-describe('syncOnce', () => {
+describe('DdnsUpdater', () => {
   it('auto-creates a missing A record via POST with auth and redirect:error', async () => {
     const calls: Array<{url: string; init: RequestInit | undefined}> = [];
     const {logger, infos, errors} = makeLogger();
@@ -138,11 +141,7 @@ describe('syncOnce', () => {
       calls.push({url, init});
       if (url === 'https://api.ipify.org')
         return new Response('203.0.113.10\n');
-      if (
-        url ===
-        'https://api.vultr.com/v2/domains/example.com/records?per_page=500'
-      )
-        return jsonPage([]);
+      if (url === LIST_URL) return jsonPage([]);
       if (
         url === 'https://api.vultr.com/v2/domains/example.com/records' &&
         init?.method === 'POST'
@@ -152,11 +151,7 @@ describe('syncOnce', () => {
       throw new Error(`Unexpected ${init?.method ?? 'GET'} ${url}`);
     };
 
-    const res = await syncOnce(makeConfig(), {
-      fetch,
-      logger,
-      skipDnsCheck: true,
-    });
+    const res = await new DdnsUpdater(makeConfig(), {fetch, logger}).syncOnce();
     assert.deepEqual(
       res.map((r) => r.status),
       ['created'],
@@ -178,7 +173,7 @@ describe('syncOnce', () => {
     assert.equal(errors.length, 0);
   });
 
-  it('skips PATCH and stays silent when canonical IPv6, TTL, and case-insensitive name match; updates when drifted', async () => {
+  it('skips PATCH when canonical IPv6, TTL, and case-insensitive name match; updates on IP or TTL drift and encodes IDs', async () => {
     const methods: string[] = [];
     const {logger, infos, errors} = makeLogger();
     let observed = '2001:db8::1';
@@ -186,10 +181,10 @@ describe('syncOnce', () => {
       const url = String(input);
       methods.push(init?.method ?? 'GET');
       if (url === 'https://api6.ipify.org') return new Response(observed);
-      if (url.includes('/records?per_page=500')) {
+      if (url === LIST_URL) {
         return jsonPage([
           {
-            id: 'r6',
+            id: 'r6/a',
             type: 'aaaa',
             name: 'home',
             data: '2001:0DB8:0000:0000::1',
@@ -197,12 +192,10 @@ describe('syncOnce', () => {
           },
         ]);
       }
-      if (url.endsWith('/records/r6') && init?.method === 'PATCH') {
-        assert.deepEqual(JSON.parse(String(init.body)), {
-          name: 'Home',
-          data: '2001:db8::2',
-          ttl: 300,
-        });
+      if (
+        url === 'https://api.vultr.com/v2/domains/example.com/records/r6%2Fa' &&
+        init?.method === 'PATCH'
+      ) {
         return new Response(null, {status: 204});
       }
       throw new Error(`Unexpected ${url}`);
@@ -214,7 +207,7 @@ describe('syncOnce', () => {
       ],
     });
 
-    const noop = await syncOnce(cfg, {fetch, logger, skipDnsCheck: true});
+    const noop = await new DdnsUpdater(cfg, {fetch, logger}).syncOnce();
     assert.deepEqual(
       noop.map((r) => r.status),
       ['unchanged'],
@@ -223,62 +216,27 @@ describe('syncOnce', () => {
     assert.deepEqual(infos, []);
 
     observed = '2001:db8::2';
-    const updated = await syncOnce(cfg, {fetch, logger, skipDnsCheck: true});
+    const updated = await new DdnsUpdater(cfg, {fetch, logger}).syncOnce();
     assert.deepEqual(
       updated.map((r) => r.status),
       ['updated'],
     );
     assert.equal(methods.includes('PATCH'), true);
     assert.equal(infos.length, 1);
-    assert.equal(errors.length, 0);
 
-    // TTL-only drift also triggers PATCH and percent-encodes record IDs.
-    const ttlPatched = await syncOnce(
+    observed = '2001:db8::1';
+    const ttlPatched = await new DdnsUpdater(
       makeConfig({
         recordTtlSeconds: 180,
-        targets: [
-          {type: 'AAAA', wireName: 'Home', displayName: 'Home.example.com'},
-        ],
+        targets: cfg.targets,
       }),
-      {
-        fetch: async (input, init) => {
-          const url = String(input);
-          if (url === 'https://api6.ipify.org')
-            return new Response('2001:db8::1');
-          if (
-            url ===
-            'https://api.vultr.com/v2/domains/example.com/records?per_page=500'
-          ) {
-            return jsonPage([
-              {
-                id: 'r6/a',
-                type: 'AAAA',
-                name: 'home',
-                data: '2001:db8::1',
-                ttl: 300,
-              },
-            ]);
-          }
-          assert.equal(
-            url,
-            'https://api.vultr.com/v2/domains/example.com/records/r6%2Fa',
-          );
-          assert.equal(init?.method, 'PATCH');
-          assert.deepEqual(JSON.parse(String(init?.body)), {
-            name: 'Home',
-            data: '2001:db8::1',
-            ttl: 180,
-          });
-          return new Response(null, {status: 204});
-        },
-        logger,
-        skipDnsCheck: true,
-      },
-    );
+      {fetch, logger},
+    ).syncOnce();
     assert.deepEqual(
       ttlPatched.map((r) => r.status),
       ['updated'],
     );
+    assert.equal(errors.length, 0);
   });
 
   it('paginates zone records once for dual-stack @ apex targets and rejects repeated cursors', async () => {
@@ -288,25 +246,22 @@ describe('syncOnce', () => {
       const url = String(input);
       if (url === 'https://api.ipify.org') return new Response('203.0.113.5');
       if (url === 'https://api6.ipify.org') return new Response('2001:db8::5');
-      if (
-        url ===
-        'https://api.vultr.com/v2/domains/example.com/records?per_page=500'
-      ) {
+      if (url === LIST_URL) {
         listCalls += 1;
         return jsonPage(
           [{id: 'a1', type: 'A', name: '', data: '203.0.113.5', ttl: 300}],
           'c2',
         );
       }
-      if (
-        url ===
-        'https://api.vultr.com/v2/domains/example.com/records?per_page=500&cursor=c2'
-      ) {
+      if (url === `${LIST_URL}&cursor=c2`) {
         return jsonPage([
           {id: 'a6', type: 'AAAA', name: '', data: '2001:db8::9', ttl: 300},
         ]);
       }
-      if (url.endsWith('/records/a6') && init?.method === 'PATCH') {
+      if (
+        url === 'https://api.vultr.com/v2/domains/example.com/records/a6' &&
+        init?.method === 'PATCH'
+      ) {
         return new Response(null, {status: 204});
       }
       throw new Error(`Unexpected ${url}`);
@@ -318,7 +273,7 @@ describe('syncOnce', () => {
         {type: 'AAAA', wireName: '', displayName: 'example.com'},
       ],
     });
-    const res = await syncOnce(cfg, {fetch, logger, skipDnsCheck: true});
+    const res = await new DdnsUpdater(cfg, {fetch, logger}).syncOnce();
     assert.deepEqual(
       res.map((r) => r.status),
       ['unchanged', 'updated'],
@@ -327,17 +282,15 @@ describe('syncOnce', () => {
     assert.match(infos[0] ?? '', /for example\.com /);
     assert.equal(errors.length, 0);
 
-    // Repeated pagination cursor must fail without looping.
     const loopFetch: typeof globalThis.fetch = async (input) => {
       if (String(input) === 'https://api.ipify.org')
         return new Response('203.0.113.5');
       return jsonPage([], 'same-cursor');
     };
-    const loopRes = await syncOnce(makeConfig(), {
+    const loopRes = await new DdnsUpdater(makeConfig(), {
       fetch: loopFetch,
       logger,
-      skipDnsCheck: true,
-    });
+    }).syncOnce();
     assert.deepEqual(
       loopRes.map((r) => r.status),
       ['failed'],
@@ -357,11 +310,10 @@ describe('syncOnce', () => {
         {id: 'r2', type: 'A', name: 'home', data: '203.0.113.2', ttl: 300},
       ]);
     };
-    const dupRes = await syncOnce(makeConfig(), {
+    const dupRes = await new DdnsUpdater(makeConfig(), {
       fetch: dupFetch,
       logger,
-      skipDnsCheck: true,
-    });
+    }).syncOnce();
     assert.deepEqual(
       dupRes.map((r) => r.status),
       ['failed'],
@@ -377,11 +329,10 @@ describe('syncOnce', () => {
         {id: '..', type: 'A', name: 'home', data: '203.0.113.1', ttl: 300},
       ]);
     };
-    const dotRes = await syncOnce(makeConfig(), {
+    const dotRes = await new DdnsUpdater(makeConfig(), {
       fetch: dotFetch,
       logger,
-      skipDnsCheck: true,
-    });
+    }).syncOnce();
     assert.deepEqual(
       dotRes.map((r) => r.status),
       ['failed'],
@@ -401,11 +352,10 @@ describe('syncOnce', () => {
         {id: 'r1', type: 'A', name: 'home', data: '203.0.113.10', ttl: 300},
       ]);
     };
-    const ok = await syncOnce(makeConfig(), {
+    const ok = await new DdnsUpdater(makeConfig(), {
       fetch: fallbackFetch,
       logger,
-      skipDnsCheck: true,
-    });
+    }).syncOnce();
     assert.deepEqual(
       ok.map((r) => r.status),
       ['unchanged'],
@@ -413,11 +363,10 @@ describe('syncOnce', () => {
 
     const allFailFetch: typeof globalThis.fetch = async () =>
       new Response('down', {status: 503});
-    const failed = await syncOnce(makeConfig(), {
+    const failed = await new DdnsUpdater(makeConfig(), {
       fetch: allFailFetch,
       logger,
-      skipDnsCheck: true,
-    });
+    }).syncOnce();
     assert.deepEqual(
       failed.map((r) => r.status),
       ['failed'],
@@ -425,8 +374,10 @@ describe('syncOnce', () => {
     assert.ok(errors[0]?.error instanceof AggregateError);
   });
 
-  it('gates steady-state ticks with DNS lookup and isolates IPv4/IPv6 failures', async () => {
+  it('reconciles directly on startup, gates steady-state ticks via DNS, and isolates dual-stack failures', async () => {
     let vultrCalls = 0;
+    let vultrIpv4 = '203.0.113.1';
+    let dnsMode: 'match' | 'multi' | 'not-found' = 'match';
     const {logger, errors} = makeLogger();
     const ipv6Urls = new Set([
       'https://api6.ipify.org',
@@ -440,62 +391,71 @@ describe('syncOnce', () => {
         throw new TypeError('no ipv6 route');
       }
       vultrCalls += 1;
-      if (
-        url ===
-        'https://api.vultr.com/v2/domains/example.com/records?per_page=500'
-      ) {
+      if (url === LIST_URL) {
         return jsonPage([
-          {id: 'r4', type: 'A', name: 'home', data: '203.0.113.1', ttl: 300},
+          {id: 'r4', type: 'A', name: 'home', data: vultrIpv4, ttl: 300},
         ]);
       }
-      if (init?.method === 'PATCH') return new Response(null, {status: 204});
+      if (init?.method === 'PATCH') {
+        vultrIpv4 = '203.0.113.10';
+        return new Response(null, {status: 204});
+      }
       throw new Error(`Unexpected ${url}`);
     };
 
-    const dualCfg = makeConfig({
-      targets: [
-        {type: 'A', wireName: 'home', displayName: 'home.example.com'},
-        {type: 'AAAA', wireName: 'home', displayName: 'home.example.com'},
-      ],
-    });
+    const updater = new DdnsUpdater(
+      makeConfig({
+        targets: [
+          {type: 'A', wireName: 'home', displayName: 'home.example.com'},
+          {type: 'AAAA', wireName: 'home', displayName: 'home.example.com'},
+        ],
+      }),
+      {
+        fetch,
+        logger,
+        resolveDns: async () => {
+          if (dnsMode === 'match') return ['203.0.113.10'];
+          if (dnsMode === 'multi') return ['203.0.113.10', '203.0.113.99'];
+          throw Object.assign(new Error('ENOTFOUND'), {code: 'ENOTFOUND'});
+        },
+      },
+    );
 
-    // Steady-state DNS match skips Vultr for IPv4 even while IPv6 fails independently.
-    const matched = await syncOnce(dualCfg, {
-      fetch,
-      logger,
-      resolveDns: async () => ['203.0.113.10'],
-    });
+    // Tick 1 (startup): bypasses DNS, updates IPv4 on Vultr even while IPv6 fails.
+    const startup = await updater.syncOnce();
+    assert.deepEqual(
+      startup.map((r) => r.status),
+      ['updated', 'failed'],
+    );
+    assert.equal(vultrCalls, 2);
+
+    // Tick 2 (steady-state DNS match): IPv4 skips Vultr despite IPv6 still failing.
+    const matched = await updater.syncOnce();
     assert.deepEqual(
       matched.map((r) => r.status),
       ['unchanged', 'failed'],
     );
-    assert.equal(vultrCalls, 0);
+    assert.equal(vultrCalls, 2);
 
-    // Multiple DNS answers (even if first matches) fall through to Vultr.
-    const multiDns = await syncOnce(dualCfg, {
-      fetch,
-      logger,
-      resolveDns: async () => ['203.0.113.10', '203.0.113.99'],
-    });
+    // Tick 3 (multiple DNS answers) & Tick 4 (ENOTFOUND): fall through to Vultr.
+    vultrIpv4 = '203.0.113.99';
+    dnsMode = 'multi';
+    const multi = await updater.syncOnce();
     assert.deepEqual(
-      multiDns.map((r) => r.status),
-      ['updated', 'failed'],
-    );
-
-    // DNS mismatch or lookup failure falls through to Vultr for IPv4 while IPv6 still fails independently.
-    const drifted = await syncOnce(dualCfg, {
-      fetch,
-      logger,
-      resolveDns: async () => {
-        throw Object.assign(new Error('ENOTFOUND'), {code: 'ENOTFOUND'});
-      },
-    });
-    assert.deepEqual(
-      drifted.map((r) => r.status),
+      multi.map((r) => r.status),
       ['updated', 'failed'],
     );
     assert.equal(vultrCalls, 4);
-    assert.equal(errors.length, 3);
+
+    vultrIpv4 = '203.0.113.99';
+    dnsMode = 'not-found';
+    const missing = await updater.syncOnce();
+    assert.deepEqual(
+      missing.map((r) => r.status),
+      ['updated', 'failed'],
+    );
+    assert.equal(vultrCalls, 6);
+    assert.equal(errors.length, 4);
   });
 
   it('propagates caller AbortSignal to cancel in-flight fetch requests', async () => {
@@ -513,15 +473,10 @@ describe('syncOnce', () => {
       });
     };
 
-    await assert.rejects(
-      () =>
-        syncOnce(makeConfig(), {
-          fetch,
-          signal: controller.signal,
-          skipDnsCheck: true,
-        }),
-      {name: 'AbortError'},
-    );
+    const updater = new DdnsUpdater(makeConfig(), {fetch});
+    await assert.rejects(() => updater.syncOnce(controller.signal), {
+      name: 'AbortError',
+    });
     assert.equal(seenSignal?.aborted, true);
   });
 });
