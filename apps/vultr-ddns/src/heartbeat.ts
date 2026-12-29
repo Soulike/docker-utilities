@@ -192,17 +192,19 @@ export async function evaluateHeartbeat(
   }
 
   const filePath = options.filePath ?? DEFAULT_HEARTBEAT_FILE_PATH;
+  const readResult = await readHeartbeatText(filePath);
+  if (!readResult.ok) {
+    return {healthy: false, reason: readResult.reason};
+  }
+
+  // Sample evaluation time after loading the snapshot so a concurrent atomic
+  // heartbeat replacement published before open() cannot appear future-dated.
   const nowMs = (options.now ?? Date.now)();
   if (!Number.isSafeInteger(nowMs) || nowMs <= 0) {
     return {
       healthy: false,
       reason: `Invalid current clock timestamp: ${nowMs}.`,
     };
-  }
-
-  const readResult = await readHeartbeatText(filePath);
-  if (!readResult.ok) {
-    return {healthy: false, reason: readResult.reason};
   }
 
   let parsedJson: unknown;

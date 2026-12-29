@@ -244,6 +244,49 @@ describe('heartbeat writer and evaluator', () => {
     }
   });
 
+  it('samples the evaluation clock after reading the heartbeat snapshot so a concurrent sync is not misclassified as future-dated', async (t) => {
+    const dir = await createTempDir(t);
+    const filePath = join(dir, 'heartbeat.json');
+    const entryTimeMs = 1_700_000_000_000;
+    const publishedTimeMs = entryTimeMs + 1;
+    let currentTimeMs = entryTimeMs;
+
+    // Simulate a daemon publishing a fresh heartbeat stamped t+1 right as the
+    // probe's async file read runs while wall-clock time advances from t to t+1.
+    await writeFile(
+      filePath,
+      JSON.stringify({targets: {'A:ipv4.ddns.example.com': publishedTimeMs}}),
+      'utf-8',
+    );
+
+    const statusPromise = evaluateHeartbeat({
+      targets: [IPV4_TARGET],
+      syncIntervalSeconds: 60,
+      filePath,
+      now: () => currentTimeMs,
+    });
+    currentTimeMs = publishedTimeMs;
+
+    assert.deepEqual(await statusPromise, {healthy: true});
+
+    // Positive control: a timestamp genuinely ahead of post-read now() still fails.
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        targets: {'A:ipv4.ddns.example.com': publishedTimeMs + 1},
+      }),
+      'utf-8',
+    );
+    const genuinelyFuture = await evaluateHeartbeat({
+      targets: [IPV4_TARGET],
+      syncIntervalSeconds: 60,
+      filePath,
+      now: () => publishedTimeMs,
+    });
+    assert.equal(genuinelyFuture.healthy, false);
+    assert.match(genuinelyFuture.reason, /future heartbeat timestamp/i);
+  });
+
   it('rejects non-regular files (directories and symlinks) at the heartbeat path', async (t) => {
     const dir = await createTempDir(t);
     const dirTarget = join(dir, 'as-dir');
