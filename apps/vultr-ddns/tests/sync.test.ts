@@ -85,6 +85,15 @@ describe('loadConfig', () => {
       VULTR_API_KEY_FILE: keyFile,
     });
     assert.equal(withTtl.recordTtlSeconds, 300);
+
+    const trailingSpaceKeyFile = join(dir, 'api-key ');
+    await writeFile(trailingSpaceKeyFile, 'spaced-key\n');
+    const withSpacedPath = await loadConfig({
+      DOMAIN: 'example.com',
+      IPV4_SUBDOMAIN: 'home',
+      VULTR_API_KEY_FILE: trailingSpaceKeyFile,
+    });
+    assert.equal(withSpacedPath.apiKey, 'spaced-key');
   });
 
   it('rejects missing or invalid DOMAIN, DNS_TTL, targets, or API key file', async (t) => {
@@ -174,12 +183,11 @@ describe('DdnsUpdater', () => {
   });
 
   it('skips PATCH when canonical IPv6, TTL, and case-insensitive name match; updates on IP or TTL drift and encodes IDs', async () => {
-    const methods: string[] = [];
+    const patchPayloads: unknown[] = [];
     const {logger, infos, errors} = makeLogger();
     let observed = '2001:db8::1';
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const url = String(input);
-      methods.push(init?.method ?? 'GET');
       if (url === 'https://api6.ipify.org') return new Response(observed);
       if (url === LIST_URL) {
         return jsonPage([
@@ -196,6 +204,12 @@ describe('DdnsUpdater', () => {
         url === 'https://api.vultr.com/v2/domains/example.com/records/r6%2Fa' &&
         init?.method === 'PATCH'
       ) {
+        assert.equal(init.redirect, 'error');
+        assert.equal(
+          new Headers(init.headers).get('authorization'),
+          'Bearer secret-key',
+        );
+        patchPayloads.push(JSON.parse(String(init.body)));
         return new Response(null, {status: 204});
       }
       throw new Error(`Unexpected ${url}`);
@@ -212,7 +226,7 @@ describe('DdnsUpdater', () => {
       noop.map((r) => r.status),
       ['unchanged'],
     );
-    assert.equal(methods.includes('PATCH'), false);
+    assert.deepEqual(patchPayloads, []);
     assert.deepEqual(infos, []);
 
     observed = '2001:db8::2';
@@ -221,7 +235,9 @@ describe('DdnsUpdater', () => {
       updated.map((r) => r.status),
       ['updated'],
     );
-    assert.equal(methods.includes('PATCH'), true);
+    assert.deepEqual(patchPayloads, [
+      {name: 'Home', data: '2001:db8::2', ttl: 300},
+    ]);
     assert.equal(infos.length, 1);
 
     observed = '2001:db8::1';
@@ -236,6 +252,11 @@ describe('DdnsUpdater', () => {
       ttlPatched.map((r) => r.status),
       ['updated'],
     );
+    assert.deepEqual(patchPayloads[1], {
+      name: 'Home',
+      data: '2001:db8::1',
+      ttl: 180,
+    });
     assert.equal(errors.length, 0);
   });
 

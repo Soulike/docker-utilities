@@ -92,8 +92,8 @@ export async function loadConfig(
     );
   }
 
-  const keyFile = env['VULTR_API_KEY_FILE']?.trim();
-  if (!keyFile) {
+  const keyFile = env['VULTR_API_KEY_FILE'];
+  if (!keyFile || keyFile.trim().length === 0) {
     throw new Error(
       'Environment variable VULTR_API_KEY_FILE is not set properly.',
     );
